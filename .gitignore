@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+.envrc
+.netrc
 .secrets/
 secrets/
 .ssh/
@@ -12,6 +14,7 @@ id_ed25519*
 adbkey
 adbkey.pub
 adbkey.*
+.emulator_console_auth_token
 *.key
 *.pem
 *.p12
