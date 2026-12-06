@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Validate tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Expected a version tag such as v1.2.3 or v1.2.3-rc.1: $TAG" >&2
+            exit 1
+          fi
+      - name: Build archives
+        shell: bash
+        env:
+          CGO_ENABLED: 0
+          TAG: ${{ github.ref_name }}
+          TZ: UTC
+        run: |
+          set -euo pipefail
+          mkdir -p dist staging
+          for target in linux/amd64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="remote-android_${TAG}_${os}_${arch}"
+            binary=remote-android
+            if [[ "$os" == windows ]]; then binary=remote-android.exe; fi
+            GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false \
+              -ldflags "-X main.version=$TAG" -o "staging/$binary" ./cmd/remote-android
+            if [[ "$os" == windows ]]; then
+              touch -t 198001010000 "staging/$binary"
+              (cd staging && zip -X "../dist/$name.zip" "$binary")
+            else
+              tar --sort=name --mtime='UTC 1980-01-01' --owner=0 --group=0 --numeric-owner \
+                -C staging -cf - "$binary" | gzip -n > "dist/$name.tar.gz"
+            fi
+            rm "staging/$binary"
+          done
+          (cd dist && sha256sum ./*.tar.gz ./*.zip | sed 's|  \./|  |' > SHA256SUMS)
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' > release-draft.txt; then
+            if [[ "$(cat release-draft.txt)" != true ]]; then
+              echo "Release $TAG is already published; leaving it unchanged."
+              exit 0
+            fi
+          else
+            args=(--draft --title "$TAG" --generate-notes --verify-tag)
+            if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+            gh release create "$TAG" "${args[@]}"
+          fi
+
+          # Retry safely: existing assets must exactly match; never overwrite them.
+          mkdir -p existing
+          for asset in dist/*; do
+            name="${asset##*/}"
+            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+              gh release download "$TAG" --pattern "$name" --dir existing
+              if ! cmp -s "$asset" "existing/$name"; then
+                echo "Existing asset $name differs; refusing to overwrite it." >&2
+                exit 1
+              fi
+            else
+              gh release upload "$TAG" "$asset"
+            fi
+          done
+          gh release edit "$TAG" --draft=false
