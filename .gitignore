@@ -1,0 +1,42 @@
+# Local credentials and environment
+.env
+.env.*
+!.env.example
+.secrets/
+secrets/
+.ssh/
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+adbkey
+adbkey.pub
+adbkey.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Local Android, DroidPier, and QA state
+.android/
+.droidpier/
+.remote-android/
+*.avd/
+local.properties
+/android-sdk/
+/profiles.json
+/qa/evidence/raw/
+*.log
+
+# Builds, test output, and editor files
+/bin/
+/dist/
+/remote-android
+/remote-android.exe
+*.test
+coverage.out
+.DS_Store
+.idea/
+.vscode/
