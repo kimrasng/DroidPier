@@ -17,6 +17,7 @@ go build -o bin/remote-android ./cmd/remote-android
 Windows PowerShell에서는 `go build -o bin/remote-android.exe ./cmd/remote-android`로 빌드합니다. 연결에는 네이티브 OpenSSH 클라이언트와 Android Studio가 쓰는 SDK Platform-Tools가 필요합니다.
 
 - [한국어 빠른 시작](docs/quickstart.ko.md)
+- [웹 관리 콘솔](docs/web.ko.md): 사용자, 기기 할당, AVD 생성·시작·중지
 - [호환성 및 실장비 검증 현황](docs/compatibility.md)
 - [실장비 검증 절차](qa/README.md)
 - [기능 범위와 배포 완료 조건](plan.md)

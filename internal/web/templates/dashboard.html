@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>대시보드 · DroidPier</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">D</span><span>DroidPier</span></a>
+      <div class="topbar-actions">
+        <span class="user-chip"><span class="user-avatar" aria-hidden="true">{{if .Viewer.DisplayName}}{{printf "%.1s" .Viewer.DisplayName}}{{else}}{{printf "%.1s" .Viewer.Username}}{{end}}</span><span>{{if .Viewer.DisplayName}}{{.Viewer.DisplayName}}{{else}}{{.Viewer.Username}}{{end}} <small>{{if .Viewer.Admin}}관리자{{else}}멤버{{end}}</small></span></span>
+        <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="button button-quiet" type="submit">로그아웃</button></form>
+      </div>
+    </div>
+  </header>
+  <main class="container">
+    <div class="page-heading">
+      <div><p class="eyebrow">YOUR DEVICE WORKSPACE</p><h1>기기 대시보드</h1><p class="muted">{{if .Viewer.Admin}}기기와 사용자를 관리하고 연결 상태를 확인하세요.{{else}}할당된 기기와 내 계정 정보를 확인하세요.{{end}}</p></div>
+      <a class="button button-secondary" href="/">↻ <span>새로고침</span></a>
+    </div>
+    {{if .Notice}}<div class="alert alert-success" role="status">{{.Notice}}</div>{{end}}
+    {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+    {{if .HostError}}<div class="alert alert-error" role="alert"><strong>호스트 상태 확인 필요</strong><br>{{.HostError}}</div>{{end}}
+    {{if .JobBusy}}<div class="alert alert-info" role="status"><strong>작업이 진행 중입니다.</strong> AVD 생성 시 SDK 다운로드에 시간이 걸릴 수 있습니다. 새로고침하여 상태를 확인하세요. <a href="/">상태 새로고침 →</a></div>{{end}}
+
+    <div class="section-heading"><div><p class="eyebrow">DEVICES</p><h2>기기 목록</h2><p class="muted">할당 및 연결 정보를 확인하세요.</p></div><span class="count-badge">{{len .Devices}}대</span></div>
+    <div class="device-grid">
+      {{range .Devices}}
+      {{$device := .}}
+      <article class="card device-card">
+        <div class="device-top"><div><span class="type-label">{{if eq .Kind "avd"}}가상 기기 · AVD{{else}}실제 기기 · PHONE{{end}}</span><h3>{{.Name}}</h3></div><span class="status">{{.Status}}</span></div>
+        <dl class="device-meta">
+          <div><dt>할당 사용자</dt><dd>{{if .Owner}}{{.Owner}}{{else}}미할당{{end}}</dd></div>
+          <div><dt>포트</dt><dd>{{if .Port}}{{.Port}}{{else}}—{{end}}</dd></div>
+          {{if .API}}<div><dt>Android API</dt><dd>{{.API}}</dd></div>{{end}}
+          {{if .IP}}<div><dt>IP 주소</dt><dd>{{.IP}}</dd></div>{{end}}
+        </dl>
+        {{if .Detail}}<p class="device-detail">{{.Detail}}</p>{{end}}
+        {{if .Commands}}<div class="commands"><p class="field-caption">연결 명령어</p>{{range .Commands}}<code>{{.}}</code>{{end}}</div>{{end}}
+        {{if .CanAssign}}
+        <form action="/devices/assign" method="post" class="device-action">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="name" value="{{.Name}}">
+          <label for="owner-{{.Kind}}-{{.Name}}">사용자 할당</label>
+          <div class="inline-form"><select id="owner-{{.Kind}}-{{.Name}}" name="owner"><option value="">미할당</option>{{range $.Users}}{{if or (not .Disabled) (eq .Username $device.Owner)}}<option value="{{.Username}}" {{if eq .Username $device.Owner}}selected{{end}}>{{if .DisplayName}}{{.DisplayName}} ({{.Username}}){{else}}{{.Username}}{{end}}{{if .Disabled}} · 비활성{{end}}</option>{{end}}{{end}}</select><button class="button button-secondary" type="submit">변경</button></div>
+        </form>
+        {{end}}
+        {{if and .CanControl (eq .Kind "avd")}}
+        <div class="control-row">
+          <form action="/avds/state" method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="action" value="start"><button class="button button-secondary" type="submit">시작</button></form>
+          <form action="/avds/state" method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="action" value="stop"><button class="button button-secondary" type="submit">중지</button></form>
+        </div>
+        {{end}}
+        {{if and $.Viewer.Admin (eq .Kind "phone")}}
+        <details class="card-details"><summary>기기 주소 수정</summary><form action="/devices/phone" method="post" class="form-stack compact-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="mode" value="update"><input type="hidden" name="name" value="{{.Name}}">
+          <label>IP 주소<input name="ip" value="{{.IP}}" required></label><label>포트<input name="port" type="number" min="1" max="65535" value="{{.Port}}" required></label><button class="button button-secondary" type="submit">주소 저장</button>
+        </form></details>
+        {{end}}
+      </article>
+      {{else}}<div class="empty-state"><span aria-hidden="true">◇</span><h3>표시할 기기가 없습니다</h3><p>{{if .Viewer.Admin}}아래에서 기기를 등록하거나 AVD를 생성해 보세요.{{else}}기기 할당이 필요하면 관리자에게 문의하세요.{{end}}</p></div>{{end}}
+    </div>
+    <p class="security-note"><strong>안내</strong> 웹에서의 기기 할당은 SSH 또는 ADB 접근 권한을 변경하지 않습니다.</p>
+
+    {{if .Viewer.Admin}}
+    <section class="management-section" aria-labelledby="manage-devices">
+      <div class="section-heading"><div><p class="eyebrow">DEVICE MANAGEMENT</p><h2 id="manage-devices">기기 추가</h2><p class="muted">새 기기를 등록하거나 가상 기기를 준비합니다.</p></div></div>
+      <div class="two-column">
+        <article class="card form-card"><div class="card-title"><span class="icon-box">＋</span><div><h3>실제 기기 등록</h3><p class="muted">네트워크에서 접근 가능한 기기를 추가합니다.</p></div></div>
+          <form action="/devices/phone" method="post" class="form-stack"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="mode" value="create">
+            <label for="phone-name">기기 이름</label><input id="phone-name" name="name" required>
+            <label for="phone-ip">IP 주소</label><input id="phone-ip" name="ip" required>
+            <label for="phone-port">포트</label><input id="phone-port" name="port" type="number" min="1" max="65535" required>
+            <button class="button button-primary" type="submit">기기 등록</button>
+          </form>
+        </article>
+        <article class="card form-card"><div class="card-title"><span class="icon-box">◇</span><div><h3>AVD 생성</h3><p class="muted">새 Android 가상 기기를 생성합니다.</p></div></div>
+          <form action="/avds/create" method="post" class="form-stack"><input type="hidden" name="csrf" value="{{.CSRF}}">
+            <label for="avd-name">AVD 이름</label><input id="avd-name" name="name" required>
+            <label for="avd-api">Android API</label><input id="avd-api" name="api" type="number" min="21" max="100" value="35" required>
+            <label for="avd-owner">할당 사용자</label><select id="avd-owner" name="owner" required><option value="">사용자 선택</option>{{range .Users}}{{if and (not .Disabled) .HasKey}}<option value="{{.Username}}">{{if .DisplayName}}{{.DisplayName}} ({{.Username}}){{else}}{{.Username}}{{end}}</option>{{end}}{{end}}</select>
+            <p class="field-help">활성 사용자 중 공개 키가 등록된 사용자만 선택할 수 있습니다. 생성 시 할당 사용자의 공개 키를 사용합니다. SDK 다운로드가 필요할 수 있습니다.</p>
+            <button class="button button-primary" type="submit" {{if .JobBusy}}disabled{{end}}>AVD 생성</button>
+          </form>
+        </article>
+      </div>
+    </section>
+    <section class="management-section" aria-labelledby="manage-users">
+      <div class="section-heading"><div><p class="eyebrow">PEOPLE</p><h2 id="manage-users">사용자 관리</h2><p class="muted">사용자 계정과 공개 키를 관리합니다.</p></div></div>
+      <div class="two-column">
+        <article class="card form-card"><h3>사용자 추가</h3><p class="muted">새 멤버 계정을 만듭니다.</p>
+          <form action="/users/add" method="post" class="form-stack"><input type="hidden" name="csrf" value="{{.CSRF}}">
+            <label for="new-user">사용자 이름</label><input id="new-user" name="username" required>
+            <label for="new-display">표시 이름</label><input id="new-display" name="display_name">
+            <label for="new-password">비밀번호</label><input id="new-password" name="password" type="password" autocomplete="new-password" required><p class="field-help">12바이트 이상 입력하세요.</p>
+            <label for="new-key">ADB 공개 키 <span class="optional">선택</span></label><textarea id="new-key" name="adb_key" rows="3" placeholder="ADB 공개 키를 붙여넣으세요"></textarea>
+            <button class="button button-primary" type="submit">사용자 추가</button>
+          </form>
+        </article>
+        <div class="user-list">
+          {{range .Users}}{{if ne .Username $.Viewer.Username}}
+          <article class="card user-card"><div class="user-card-heading"><div><h3>{{if .DisplayName}}{{.DisplayName}}{{else}}{{.Username}}{{end}}</h3><p class="muted">@{{.Username}} · {{if .HasKey}}공개 키 등록됨{{else}}공개 키 없음{{end}}</p></div><span class="status {{if .Disabled}}status-muted{{end}}">{{if .Disabled}}비활성{{else}}활성{{end}}</span></div>
+            <form action="/users/state" method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="username" value="{{.Username}}"><input type="hidden" name="action" value="{{if .Disabled}}enable{{else}}disable{{end}}"><button class="button button-secondary button-small" type="submit">{{if .Disabled}}계정 활성화{{else}}계정 비활성화{{end}}</button></form>
+            <details><summary>비밀번호 재설정</summary><form action="/users/password" method="post" class="form-stack compact-form"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="username" value="{{.Username}}"><label>새 비밀번호<input name="password" type="password" autocomplete="new-password" required></label><p class="field-help">12바이트 이상 입력하세요.</p><button class="button button-secondary" type="submit">비밀번호 변경</button></form></details>
+            <details><summary>ADB 공개 키 변경</summary><form action="/users/key" method="post" class="form-stack compact-form"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="username" value="{{.Username}}"><label>ADB 공개 키<textarea name="adb_key" rows="3" placeholder="비워두면 기존 키가 삭제됩니다"></textarea></label><button class="button button-secondary" type="submit">공개 키 저장</button></form></details>
+          </article>
+          {{end}}{{end}}
+        </div>
+      </div>
+    </section>
+    {{end}}
+    <section class="management-section" aria-labelledby="account-settings">
+      <div class="section-heading"><div><p class="eyebrow">ACCOUNT</p><h2 id="account-settings">내 계정</h2><p class="muted">{{.Viewer.Username}} · {{if .Viewer.HasKey}}ADB 공개 키 등록됨{{else}}ADB 공개 키 미등록{{end}}</p></div></div>
+      <div class="two-column">
+        <article class="card form-card"><h3>ADB 공개 키</h3><p class="muted">기기 연결에 사용할 공개 키를 관리합니다.</p>
+          <form action="/account/key" method="post" class="form-stack"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="account-key">ADB 공개 키</label><textarea id="account-key" name="adb_key" rows="4" placeholder="ADB 공개 키를 붙여넣으세요"></textarea><p class="field-help">ADB 공개 키만 입력하세요. 비워두고 저장하면 등록된 키가 삭제됩니다.</p><button class="button button-secondary" type="submit">공개 키 저장</button></form>
+        </article>
+        <article class="card form-card"><h3>비밀번호 변경</h3><p class="muted">안전한 비밀번호로 계정을 보호하세요.</p>
+          <form action="/account/password" method="post" class="form-stack"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="current-password">현재 비밀번호</label><input id="current-password" name="current_password" type="password" autocomplete="current-password" required><label for="account-password">새 비밀번호</label><input id="account-password" name="password" type="password" autocomplete="new-password" required><p class="field-help">12바이트 이상 입력하세요.</p><button class="button button-secondary" type="submit">비밀번호 변경</button></form>
+        </article>
+      </div>
+    </section>
+    <footer>© DroidPier <span>Android device workspace</span></footer>
+  </main>
+</body>
+</html>

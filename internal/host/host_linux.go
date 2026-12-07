@@ -4,7 +4,6 @@ package host
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,10 +33,11 @@ type config struct {
 }
 
 type app struct {
-	ctx         context.Context
-	in          io.Reader
-	out, err    io.Writer
-	root, units string
+	ctx            context.Context
+	in             io.Reader
+	out, err       io.Writer
+	root, units    string
+	nonInteractive bool
 }
 
 // Run handles host doctor and avd lifecycle commands. The internal _exec command
@@ -46,22 +46,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if len(args) < 2 {
 		return errors.New("usage: host doctor | avd create|start|status|stop NAME")
 	}
-	home, err := os.UserHomeDir()
+	a, err := newApp(ctx, stdin, stdout, stderr)
 	if err != nil {
 		return err
 	}
-	data := os.Getenv("XDG_DATA_HOME")
-	if data == "" {
-		data = filepath.Join(home, ".local", "share")
-	}
-	conf := os.Getenv("XDG_CONFIG_HOME")
-	if conf == "" {
-		conf = filepath.Join(home, ".config")
-	}
-	if !filepath.IsAbs(data) || !filepath.IsAbs(conf) {
-		return errors.New("XDG data and config directories must be absolute")
-	}
-	a := &app{ctx: ctx, in: stdin, out: stdout, err: stderr, root: filepath.Join(data, "droidpier", "avds"), units: filepath.Join(conf, "systemd", "user")}
 	if args[0] == "host" && args[1] == "doctor" && len(args) == 2 {
 		return a.doctor()
 	}
@@ -93,6 +81,25 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return errors.New("usage: avd create|start|status|stop NAME")
 }
 
+func newApp(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) (*app, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	data := os.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		data = filepath.Join(home, ".local", "share")
+	}
+	conf := os.Getenv("XDG_CONFIG_HOME")
+	if conf == "" {
+		conf = filepath.Join(home, ".config")
+	}
+	if !filepath.IsAbs(data) || !filepath.IsAbs(conf) {
+		return nil, errors.New("XDG data and config directories must be absolute")
+	}
+	return &app{ctx: ctx, in: stdin, out: stdout, err: stderr, root: filepath.Join(data, "droidpier", "avds"), units: filepath.Join(conf, "systemd", "user")}, nil
+}
+
 func sdkRoot() string {
 	for _, s := range []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT")} {
 		if s != "" {
@@ -115,6 +122,19 @@ func sdkTool(sdk string, components ...string) (string, error) {
 
 func (a *app) command(env []string, exe string, args ...string) error {
 	c := exec.CommandContext(a.ctx, exe, args...)
+	c.WaitDelay = 2 * time.Second
+	if a.nonInteractive {
+		// SDK launch scripts can spawn Java. Keep web-job cancellation scoped
+		// to this command and its children, including during server shutdown.
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.Cancel = func() error {
+			err := syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+	}
 	c.Stdin = a.in
 	c.Stdout = a.out
 	c.Stderr = a.err
@@ -229,18 +249,7 @@ func validateKey(path string) ([]byte, error) {
 	if e != nil {
 		return nil, fmt.Errorf("read public key: %w", e)
 	}
-	if len(b) > 8192 || strings.ContainsAny(string(b), "\r\n") && strings.Count(strings.TrimSuffix(string(b), "\n"), "\n") > 0 {
-		return nil, errors.New("expected exactly one ADB public key")
-	}
-	fields := strings.Fields(string(b))
-	if len(fields) < 1 || len(fields) > 2 {
-		return nil, errors.New("expected one ADB public key and optional comment")
-	}
-	raw, e := base64.StdEncoding.DecodeString(fields[0])
-	if e != nil || len(raw) != 524 {
-		return nil, errors.New("invalid ADB public key (expected Android RSA public key, not a private key)")
-	}
-	return []byte(strings.Join(fields, " ") + "\n"), nil
+	return NormalizePublicKey(b)
 }
 
 func freePair(p int) bool {
@@ -285,6 +294,10 @@ func (a *app) create(name string, args []string) (ret error) {
 	if e != nil {
 		return e
 	}
+	return a.createWithKey(name, api, pub)
+}
+
+func (a *app) createWithKey(name string, api int, pub []byte) (ret error) {
 	unlock, e := a.lock()
 	if e != nil {
 		return e
@@ -341,6 +354,9 @@ func (a *app) create(name string, args []string) (ret error) {
 	if e = a.command(nil, manager, "--sdk_root="+sdk, "emulator", "platform-tools", image); e != nil {
 		return fmt.Errorf("SDK install failed; check network and run sdkmanager --licenses: %w", e)
 	}
+	if a.nonInteractive {
+		a.in = strings.NewReader("no\n")
+	}
 	if e = os.Mkdir(dir, 0700); e != nil {
 		return e
 	}
@@ -363,7 +379,7 @@ func (a *app) create(name string, args []string) (ret error) {
 	}
 	fmt.Fprintln(a.out, "Public-key-only bootstrap is a candidate and requires runtime validation; authentication behavior is not yet verified.")
 	if e = a.command(envFor(dir, sdk), avdm, "create", "avd", "--name", name, "--package", image, "--path", filepath.Join(dir, "device.avd")); e != nil {
-		return e
+		return fmt.Errorf("AVD creation failed; check the Android SDK image and avdmanager installation: %w", e)
 	}
 	c := config{name, api, port, sdk}
 	b, e := json.MarshalIndent(c, "", "  ")

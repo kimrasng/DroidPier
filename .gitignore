@@ -30,6 +30,7 @@ adbkey.*
 local.properties
 /android-sdk/
 /profiles.json
+catalog.db
 /qa/evidence/raw/
 *.log
 

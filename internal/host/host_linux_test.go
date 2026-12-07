@@ -174,3 +174,53 @@ func TestStartRejectsOccupiedPort(t *testing.T) {
 		t.Fatalf("expected occupied-port error, got %v", err)
 	}
 }
+
+func TestManagerLifecycleAndPartialRegistrations(t *testing.T) {
+	keyPath, _ := setup(t)
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk := os.Getenv("ANDROID_HOME")
+	fakeExecutable(t, filepath.Join(sdk, "cmdline-tools/latest/bin/sdkmanager"), `if read answer; then exit 8; fi`)
+	fakeExecutable(t, filepath.Join(sdk, "cmdline-tools/latest/bin/avdmanager"), `read answer; [ "$answer" = no ]`)
+	m := Manager{}
+	created, err := m.Create(context.Background(), "web", 35, key)
+	if err != nil || created.Name != "web" || created.API != 35 || created.ADBPort == 0 || created.Status != "active" {
+		t.Fatalf("create: %+v %v", created, err)
+	}
+	fakeExecutable(t, filepath.Join(sdk, "cmdline-tools/latest/bin/sdkmanager"), "exit 0")
+	fakeExecutable(t, filepath.Join(sdk, "cmdline-tools/latest/bin/avdmanager"), "exit 0")
+	if out, err := run(t, "avd", "create", "cli", "--adb-public-key", keyPath); err != nil {
+		t.Fatal(out, err)
+	}
+	root := filepath.Join(os.Getenv("XDG_DATA_HOME"), "droidpier", "avds")
+	if err := os.Mkdir(filepath.Join(root, "partial"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	list, err := m.List(context.Background())
+	if err != nil || len(list) != 3 || list[0].Name != "cli" || list[1].Name != "partial" || list[1].Status != "incomplete" || list[2] != created {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+	for _, running := range []bool{true, false} {
+		if err := m.SetRunning(context.Background(), "web", running); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Create(context.Background(), "../bad", 35, key); err == nil {
+		t.Fatal("invalid name accepted")
+	}
+	if err := m.SetRunning(context.Background(), "../bad", true); err == nil {
+		t.Fatal("invalid lifecycle name accepted")
+	}
+}
+
+func TestManagerReportsActionableInstallFailure(t *testing.T) {
+	keyPath, _ := setup(t)
+	key, _ := os.ReadFile(keyPath)
+	fakeExecutable(t, filepath.Join(os.Getenv("ANDROID_HOME"), "cmdline-tools/latest/bin/sdkmanager"), "exit 1")
+	_, err := (Manager{}).Create(context.Background(), "dev", 35, key)
+	if err == nil || !strings.Contains(err.Error(), "sdkmanager --licenses") {
+		t.Fatalf("missing actionable error: %v", err)
+	}
+}

@@ -1,0 +1,280 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"droidpier/internal/host"
+	"droidpier/internal/profile"
+)
+
+//go:embed templates/*.html static/style.css
+var assets embed.FS
+
+const sessionCookie = "droidpier_session"
+
+type backend interface {
+	List(context.Context) ([]host.AVD, error)
+	Create(context.Context, string, int, []byte) (host.AVD, error)
+	SetRunning(context.Context, string, bool) error
+}
+
+type session struct {
+	username string
+	revision uint64
+	csrf     string
+	expires  time.Time
+	notice   string
+}
+
+type server struct {
+	store     store
+	host      backend
+	sshTarget string
+	ctx       context.Context
+	logger    *log.Logger
+	templates *template.Template
+	mu        sync.Mutex
+	sessions  map[string]session
+	logins    []time.Time
+	jobs      sync.WaitGroup
+	hostOps   sync.Mutex
+	dummyHash []byte
+}
+
+// Serve runs the dashboard on the host's loopback interface.
+func Serve(ctx context.Context, address, dir, sshTarget string, out io.Writer) error {
+	hostIP, _, err := net.SplitHostPort(address)
+	if err != nil || !isLoopback(hostIP) {
+		return errors.New("--listen에는 루프백 주소를 지정하세요 (예: 127.0.0.1:8080).")
+	}
+	if err := (profile.Profile{Name: "droidpier", Kind: profile.AVD, SSH: sshTarget, Port: 5555}).Validate(); err != nil {
+		return fmt.Errorf("--ssh-target: %w", err)
+	}
+	st, err := openStore(dir)
+	if err != nil {
+		return err
+	}
+	defer st.db.Close()
+	serverCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s, err := newServer(serverCtx, st, host.Manager{}, sshTarget, log.New(out, "", log.LstdFlags))
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		return errors.New("웹 콘솔은 루프백 인터페이스에서만 실행할 수 있습니다.")
+	}
+	httpServer := &http.Server{
+		Handler: s.router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
+		BaseContext: func(net.Listener) context.Context { return serverCtx },
+	}
+	fmt.Fprintf(out, "DroidPier 웹: http://%s\n", listener.Addr())
+	served := make(chan error, 1)
+	go func() { served <- httpServer.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+	case err = <-served:
+	}
+	cancel()
+	shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if e := httpServer.Shutdown(shutdown); e != nil {
+		_ = httpServer.Close()
+		if err == nil {
+			err = e
+		}
+	}
+	s.jobs.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func newServer(ctx context.Context, st store, manager backend, sshTarget string, logger *log.Logger) (*server, error) {
+	templates, err := template.ParseFS(assets, "templates/*.html")
+	if err != nil {
+		return nil, err
+	}
+	c, err := st.view()
+	if err != nil {
+		return nil, err
+	}
+	if len(c.Users) == 0 {
+		return nil, errors.New("먼저 remote-android web init-admin으로 관리자를 설정하세요.")
+	}
+	if err := st.edit(func(c *catalog) error {
+		for name, task := range c.Jobs {
+			if task.Running {
+				task.Running = false
+				task.Error = "이전 서버 실행이 중단되었습니다. 호스트의 AVD 상태를 확인하세요."
+				c.Jobs[name] = task
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	hash, err := passwordHash(rand.Text())
+	if err != nil {
+		return nil, err
+	}
+	return &server{
+		store: st, host: manager, sshTarget: sshTarget, ctx: ctx, logger: logger,
+		templates: templates, sessions: make(map[string]session), dummyHash: hash,
+	}, nil
+}
+
+func isLoopback(name string) bool {
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(name)
+	return err == nil && ip.IsLoopback()
+}
+
+func (s *server) router() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.home)
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
+		data, err := assets.ReadFile("static/style.css")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("POST /logout", s.post(false, s.logout))
+	mux.HandleFunc("POST /account/password", s.post(false, s.changePassword))
+	mux.HandleFunc("POST /account/key", s.post(false, s.changeKey))
+	mux.HandleFunc("POST /users/add", s.post(true, s.addUser))
+	mux.HandleFunc("POST /users/state", s.post(true, s.setUserState))
+	mux.HandleFunc("POST /users/password", s.post(true, s.resetPassword))
+	mux.HandleFunc("POST /users/key", s.post(true, s.updateUserKey))
+	mux.HandleFunc("POST /devices/phone", s.post(true, s.savePhone))
+	mux.HandleFunc("POST /devices/assign", s.post(true, s.assignDevice))
+	mux.HandleFunc("POST /avds/create", s.post(true, s.createAVD))
+	mux.HandleFunc("POST /avds/state", s.post(true, s.setAVDState))
+	protected := http.NewCrossOriginProtection().Handler(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		target, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			target = strings.Trim(r.Host, "[]")
+		}
+		if !isLoopback(target) {
+			http.Error(w, "루프백 호스트 이름이 필요합니다.", http.StatusForbidden)
+			return
+		}
+		protected.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) render(w http.ResponseWriter, status int, name string, view any) {
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, name, view); err != nil {
+		s.logger.Printf("템플릿 오류: %v", err)
+		http.Error(w, "화면을 표시하지 못했습니다.", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = buf.WriteTo(w)
+}
+
+type principal struct {
+	account
+	session
+	token string
+}
+
+func (s *server) authenticate(r *http.Request) (principal, bool, error) {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return principal{}, false, nil
+	}
+	s.mu.Lock()
+	sess, ok := s.sessions[cookie.Value]
+	s.mu.Unlock()
+	if !ok || !time.Now().Before(sess.expires) {
+		return principal{}, false, nil
+	}
+	c, err := s.store.view()
+	if err != nil {
+		return principal{}, false, err
+	}
+	account, ok := c.Users[sess.username]
+	if !ok || account.Disabled || account.Revision != sess.revision {
+		return principal{}, false, nil
+	}
+	return principal{account, sess, cookie.Value}, true, nil
+}
+
+type userPost func(http.ResponseWriter, *http.Request, principal)
+
+func (s *server) post(admin bool, handler userPost) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok, err := s.authenticate(r)
+		if err != nil {
+			s.databaseError(w, err)
+			return
+		}
+		if !ok {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		if admin && !user.Admin {
+			http.Error(w, "관리자 권한이 필요합니다.", http.StatusForbidden)
+			return
+		}
+		if !parseForm(w, r) {
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(user.csrf)) != 1 {
+			http.Error(w, "세션을 확인할 수 없습니다. 화면을 새로고침하세요.", http.StatusForbidden)
+			return
+		}
+		handler(w, r, user)
+	}
+}
+
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 24<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "폼 입력을 읽을 수 없습니다.", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *server) databaseError(w http.ResponseWriter, err error) {
+	s.logger.Printf("웹 데이터베이스 오류: %v", err)
+	http.Error(w, "웹 데이터를 처리하지 못했습니다.", http.StatusInternalServerError)
+}

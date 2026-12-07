@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>로그인 · DroidPier</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-page">
+  <main class="login-layout">
+    <section class="login-intro" aria-labelledby="intro-title">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">D</span><span>DroidPier</span></a>
+      <div class="intro-copy">
+        <p class="eyebrow">ANDROID DEVICE WORKSPACE</p>
+        <h1 id="intro-title">기기를 연결하고,<br>작업에 집중하세요.</h1>
+        <p>에뮬레이터와 실제 기기를 한곳에서 확인하고 관리하는 공간입니다.</p>
+      </div>
+      <p class="intro-foot">ANDROID DEVICES, ALL IN ONE PLACE</p>
+    </section>
+    <section class="login-panel" aria-labelledby="login-title">
+      <div class="login-card">
+        <p class="eyebrow">WELCOME BACK</p>
+        <h2 id="login-title">로그인</h2>
+        <p class="muted">계정 정보를 입력해 작업 공간에 접속하세요.</p>
+        {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+        <form action="/login" method="post" class="form-stack">
+          <label for="username">사용자 이름</label>
+          <input id="username" name="username" autocomplete="username" required autofocus>
+          <label for="password">비밀번호</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button class="button button-primary button-wide" type="submit">로그인 <span aria-hidden="true">→</span></button>
+        </form>
+        <p class="login-help">계정이 필요하거나 접속할 수 없다면 관리자에게 문의하세요.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

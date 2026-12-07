@@ -22,6 +22,7 @@ Server (Ubuntu x86-64):
   remote-android host doctor
   remote-android avd create NAME [--api 35] --adb-public-key PATH
   remote-android avd start|status|stop NAME
+  remote-android web --help
 
 Development PC:
   remote-android profile add NAME --ssh TARGET --avd-port PORT
@@ -50,6 +51,8 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 		return err
 	}
 	switch args[0] {
+	case "web":
+		return runWeb(ctx, args[1:], out, stderr)
 	case "version", "--version":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: remote-android version")
