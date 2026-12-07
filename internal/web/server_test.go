@@ -3,7 +3,9 @@ package web
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -83,7 +85,7 @@ type browser struct {
 	csrf   string
 }
 
-var csrfField = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+var pageData = regexp.MustCompile(`data-view="([^"]+)"`)
 
 func openBrowser(t *testing.T, base string) *browser {
 	t.Helper()
@@ -120,12 +122,24 @@ func (b *browser) request(method, path string, form url.Values, status int) stri
 func (b *browser) login(username, password string) {
 	b.t.Helper()
 	b.request("POST", "/login", url.Values{"username": {username}, "password": {password}}, http.StatusSeeOther)
-	page := b.request("GET", "/", nil, http.StatusOK)
-	match := csrfField.FindStringSubmatch(page)
-	if len(match) != 2 {
+	b.csrf = b.dashboard().CSRF
+	if b.csrf == "" {
 		b.t.Fatal("dashboard is missing the session CSRF token")
 	}
-	b.csrf = match[1]
+}
+
+func (b *browser) dashboard() pageView {
+	b.t.Helper()
+	body := b.request("GET", "/", nil, http.StatusOK)
+	match := pageData.FindStringSubmatch(body)
+	if len(match) != 2 {
+		b.t.Fatal("dashboard is missing its frontend data")
+	}
+	var page pageView
+	if err := json.Unmarshal([]byte(html.UnescapeString(match[1])), &page); err != nil {
+		b.t.Fatalf("decode dashboard data: %v", err)
+	}
+	return page
 }
 
 func (b *browser) post(path string, form url.Values, status int) {
@@ -168,7 +182,10 @@ func TestDashboardPermissionsAndAssignment(t *testing.T) {
 	member.request("GET", "/", nil, http.StatusSeeOther)
 	admin.login("admin", password)
 	admin.request("POST", "/users/add", url.Values{"username": {"tampered"}}, http.StatusForbidden)
-	admin.post("/users/add", url.Values{"username": {"min"}, "password": {memberPassword}}, http.StatusSeeOther)
+	displayName := `민 "Droid" <이름>`
+	admin.post("/users/add", url.Values{
+		"username": {"min"}, "display_name": {displayName}, "password": {memberPassword},
+	}, http.StatusSeeOther)
 	for i, device := range []string{"test-pixel", "other-phone"} {
 		ports := []string{"37171", "38171"}
 		admin.post("/devices/phone", url.Values{
@@ -177,17 +194,18 @@ func TestDashboardPermissionsAndAssignment(t *testing.T) {
 	}
 	admin.post("/devices/assign", url.Values{"kind": {"phone"}, "name": {"test-pixel"}, "owner": {"min"}}, http.StatusSeeOther)
 	member.login("min", memberPassword)
-	page := member.request("GET", "/", nil, http.StatusOK)
-	if !strings.Contains(page, "test-pixel") || !strings.Contains(page, "--phone 192.0.2.2 --port 37171") ||
-		strings.Contains(page, "other-phone") || strings.Contains(page, `action="/users/add"`) {
+	page := member.dashboard()
+	if page.Viewer.Admin || page.Viewer.DisplayName != displayName || len(page.Users) != 0 ||
+		len(page.Devices) != 1 || page.Devices[0].Name != "test-pixel" || page.Devices[0].CanAssign ||
+		!strings.Contains(strings.Join(page.Devices[0].Commands, "\n"), "--phone 192.0.2.2 --port 37171") {
 		t.Fatal("member must only see their assigned device and connection details")
 	}
 	member.post("/devices/assign", url.Values{"kind": {"phone"}, "name": {"other-phone"}, "owner": {"min"}}, http.StatusForbidden)
 	admin.post("/devices/phone", url.Values{
 		"mode": {"update"}, "name": {"test-pixel"}, "ip": {"192.0.2.3"}, "port": {"39999"},
 	}, http.StatusSeeOther)
-	page = member.request("GET", "/", nil, http.StatusOK)
-	if !strings.Contains(page, "--phone 192.0.2.3 --port 39999") {
+	page = member.dashboard()
+	if len(page.Devices) != 1 || !strings.Contains(strings.Join(page.Devices[0].Commands, "\n"), "--phone 192.0.2.3 --port 39999") {
 		t.Fatal("editing a phone must preserve assignment")
 	}
 	req, err := http.NewRequest("POST", base+"/devices/assign", strings.NewReader(url.Values{

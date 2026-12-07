@@ -37,6 +37,8 @@ catalog.db
 # Builds, test output, and editor files
 /bin/
 /dist/
+/web/node_modules/
+/internal/web/static/bundle/
 /remote-android
 /remote-android.exe
 *.test

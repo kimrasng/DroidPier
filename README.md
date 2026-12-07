@@ -6,15 +6,17 @@ DroidPier는 사설망의 Android 기기를 SSH로 연결해 개발 PC의 Androi
 
 ## 개발 시작
 
-Go 1.26.11 이상에서 실행합니다.
+Go 1.26.11 이상으로 빌드합니다. 웹 콘솔을 소스에서 빌드할 때는 Node.js 24 이상이 필요합니다. 먼저 프론트엔드를 빌드하면 Go가 그 결과물을 실행 파일에 포함합니다.
 
 ```sh
+npm ci --prefix web
+npm run build --prefix web
 go test ./...
 go build -o bin/remote-android ./cmd/remote-android
 ./bin/remote-android --help
 ```
 
-Windows PowerShell에서는 `go build -o bin/remote-android.exe ./cmd/remote-android`로 빌드합니다. 연결에는 네이티브 OpenSSH 클라이언트와 Android Studio가 쓰는 SDK Platform-Tools가 필요합니다.
+Windows PowerShell에서는 `go build -o bin/remote-android.exe ./cmd/remote-android`로 빌드합니다. 웹 콘솔 없이 CLI만 쓸 경우 npm 단계는 생략할 수 있습니다. 배포 바이너리는 웹을 포함하며 실행 시 Node.js가 필요하지 않습니다. Android 연결에는 네이티브 OpenSSH 클라이언트와 Android Studio가 쓰는 SDK Platform-Tools가 필요합니다.
 
 - [한국어 빠른 시작](docs/quickstart.ko.md)
 - [웹 관리 콘솔](docs/web.ko.md): 사용자, 기기 할당, AVD 생성·시작·중지

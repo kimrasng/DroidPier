@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -22,10 +23,17 @@ import (
 	"droidpier/internal/profile"
 )
 
-//go:embed templates/*.html static/style.css
+//go:embed templates/index.html all:static
 var assets embed.FS
 
 const sessionCookie = "droidpier_session"
+
+var staticFiles = map[string]string{
+	"app.js":             "text/javascript; charset=utf-8",
+	"app.css":            "text/css; charset=utf-8",
+	"licenses.md":        "text/plain; charset=utf-8",
+	"shadcn-LICENSE.txt": "text/plain; charset=utf-8",
+}
 
 type backend interface {
 	List(context.Context) ([]host.AVD, error)
@@ -64,6 +72,11 @@ func Serve(ctx context.Context, address, dir, sshTarget string, out io.Writer) e
 	}
 	if err := (profile.Profile{Name: "droidpier", Kind: profile.AVD, SSH: sshTarget, Port: 5555}).Validate(); err != nil {
 		return fmt.Errorf("--ssh-target: %w", err)
+	}
+	for name := range staticFiles {
+		if _, err := assets.ReadFile("static/bundle/" + name); err != nil {
+			return errors.New("웹 리소스가 포함되지 않았습니다. npm ci --prefix web 및 npm run build --prefix web 실행 후 Go 바이너리를 다시 빌드하세요.")
+		}
 	}
 	st, err := openStore(dir)
 	if err != nil {
@@ -113,7 +126,7 @@ func Serve(ctx context.Context, address, dir, sshTarget string, out io.Writer) e
 }
 
 func newServer(ctx context.Context, st store, manager backend, sshTarget string, logger *log.Logger) (*server, error) {
-	templates, err := template.ParseFS(assets, "templates/*.html")
+	templates, err := template.ParseFS(assets, "templates/index.html")
 	if err != nil {
 		return nil, err
 	}
@@ -159,13 +172,19 @@ func (s *server) router() http.Handler {
 	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
-	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
-		data, err := assets.ReadFile("static/style.css")
+	mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("file")
+		contentType, ok := staticFiles[name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := assets.ReadFile("static/bundle/" + name)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Content-Type", contentType)
 		_, _ = w.Write(data)
 	})
 	mux.HandleFunc("POST /logout", s.post(false, s.logout))
@@ -184,7 +203,7 @@ func (s *server) router() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		target, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			target = strings.Trim(r.Host, "[]")
@@ -197,9 +216,16 @@ func (s *server) router() http.Handler {
 	})
 }
 
-func (s *server) render(w http.ResponseWriter, status int, name string, view any) {
+func (s *server) render(w http.ResponseWriter, status int, screen string, view any) {
+	data, err := json.Marshal(view)
+	if err != nil {
+		s.logger.Printf("화면 데이터 오류: %v", err)
+		http.Error(w, "화면을 표시하지 못했습니다.", http.StatusInternalServerError)
+		return
+	}
+	page := struct{ Screen, View string }{screen, string(data)}
 	var buf bytes.Buffer
-	if err := s.templates.ExecuteTemplate(&buf, name, view); err != nil {
+	if err := s.templates.ExecuteTemplate(&buf, "index.html", page); err != nil {
 		s.logger.Printf("템플릿 오류: %v", err)
 		http.Error(w, "화면을 표시하지 못했습니다.", http.StatusInternalServerError)
 		return

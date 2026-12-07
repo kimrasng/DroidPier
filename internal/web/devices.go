@@ -140,7 +140,7 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, user principa
 		}
 		return left.Kind < right.Kind
 	})
-	s.render(w, status, "dashboard.html", page)
+	s.render(w, status, "dashboard", page)
 }
 
 func (s *server) commands(row deviceView) []string {

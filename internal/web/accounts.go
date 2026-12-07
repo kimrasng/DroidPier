@@ -20,7 +20,7 @@ func (e formError) Error() string { return string(e) }
 type loginView struct{ Error string }
 
 func (s *server) loginPage(w http.ResponseWriter, _ *http.Request) {
-	s.render(w, http.StatusOK, "login.html", loginView{})
+	s.render(w, http.StatusOK, "login", loginView{})
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +29,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.allowLogin(time.Now()) {
 		w.Header().Set("Retry-After", "60")
-		s.render(w, http.StatusTooManyRequests, "login.html", loginView{"잠시 후 다시 로그인하세요."})
+		s.render(w, http.StatusTooManyRequests, "login", loginView{"잠시 후 다시 로그인하세요."})
 		return
 	}
 	c, err := s.store.view()
@@ -44,7 +44,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	password := r.PostForm.Get("password")
 	if len(password) > 72 || bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || !exists || a.Disabled {
-		s.render(w, http.StatusUnauthorized, "login.html", loginView{"사용자 이름 또는 비밀번호를 확인하세요."})
+		s.render(w, http.StatusUnauthorized, "login", loginView{"사용자 이름 또는 비밀번호를 확인하세요."})
 		return
 	}
 	now := time.Now()
