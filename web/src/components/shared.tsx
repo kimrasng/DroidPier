@@ -13,12 +13,11 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { cn } from "@/lib/utils"
 
-export function Brand({ inverted = false }: { inverted?: boolean }) {
+export function Brand() {
   return (
     <a href="/" className="inline-flex w-fit items-center gap-2 rounded-md font-semibold tracking-tight">
-      <span className={cn("grid size-8 place-items-center rounded-lg", inverted ? "bg-primary-foreground text-primary" : "bg-primary text-primary-foreground")}>
+      <span className="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground">
         <Cable className="size-4" aria-hidden="true" />
       </span>
       <span className="text-base">DroidPier</span>
