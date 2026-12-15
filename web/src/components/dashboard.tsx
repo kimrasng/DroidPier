@@ -145,6 +145,9 @@ export function Dashboard({ page }: { page: DashboardPage }) {
         </header>
         <main id="main" className="mx-auto grid w-full max-w-6xl gap-9 p-4 md:p-6">
           <div className="grid gap-4">
+            <p className="text-sm text-muted-foreground">
+              {viewer.Admin ? "기기가 누구에게 할당됐는지 확인하고 사용자를 관리합니다." : "내게 할당된 기기와 연결 방법을 확인합니다."}
+            </p>
             {page.Notice && <Message kind="success">{page.Notice}</Message>}
             {page.Error && <Message kind="error">{page.Error}</Message>}
             {page.HostError && <Message kind="info" title="호스트 상태 확인 필요">{page.HostError}</Message>}
@@ -154,6 +157,7 @@ export function Dashboard({ page }: { page: DashboardPage }) {
             id="devices"
             title="기기 목록"
             description="기기 상태, 할당 사용자, 연결 정보를 확인합니다."
+            action={<Badge variant="secondary" className="px-3 py-1 tabular-nums">{devices.length}대</Badge>}
           >
             {devices.length > 0 ? (
               <div className="grid items-start gap-4 lg:grid-cols-2">
