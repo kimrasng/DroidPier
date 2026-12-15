@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
 export default defineConfig({
+  base: "/static/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -20,7 +21,7 @@ export default defineConfig({
       output: {
         codeSplitting: false,
         entryFileNames: "app.js",
-        assetFileNames: "app[extname]",
+        assetFileNames: (asset) => (asset.names.some((name) => name.endsWith(".css")) ? "app[extname]" : "[name][extname]"),
       },
     },
   },

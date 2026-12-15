@@ -30,10 +30,12 @@ var assets embed.FS
 const sessionCookie = "droidpier_session"
 
 var staticFiles = map[string]string{
-	"app.js":             "text/javascript; charset=utf-8",
-	"app.css":            "text/css; charset=utf-8",
-	"licenses.md":        "text/plain; charset=utf-8",
-	"shadcn-LICENSE.txt": "text/plain; charset=utf-8",
+	"app.js":                        "text/javascript; charset=utf-8",
+	"app.css":                       "text/css; charset=utf-8",
+	"inter-latin-wght-normal.woff2": "font/woff2",
+	"licenses.md":                   "text/plain; charset=utf-8",
+	"inter-OFL.txt":                 "text/plain; charset=utf-8",
+	"shadcn-LICENSE.txt":            "text/plain; charset=utf-8",
 }
 
 type backend interface {
@@ -200,9 +202,9 @@ func (s *server) router() http.Handler {
 	mux.HandleFunc("POST /avds/create", s.post(true, s.createAVD))
 	mux.HandleFunc("POST /avds/state", s.post(true, s.setAVDState))
 	protected := http.NewCrossOriginProtection().Handler(mux)
-	policy := "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	policy := "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 	if os.Getenv("DROIDPIER_DEV_TOOLS") == "1" {
-		policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://www.react-grab.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src https://www.react-grab.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
