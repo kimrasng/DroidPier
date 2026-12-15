@@ -5,7 +5,7 @@
 ## 개발 PC 준비
 
 1. 배포 압축 파일을 쓸 때는 먼저 함께 받은 `SHA256SUMS`와 파일의 해시를 비교합니다. macOS는 `shasum -a 256 <파일>`, Linux는 `sha256sum <파일>`, Windows PowerShell은 `Get-FileHash -Algorithm SHA256 <파일>`을 사용합니다.
-2. 압축을 풀거나 [소스에서 빌드](../README.md#개발-시작)합니다. 바이너리 위치를 `PATH`에 추가하거나 전체 경로로 실행합니다.
+2. 압축을 풀거나 [소스에서 빌드](development.ko.md#소스에서-빌드)합니다. 바이너리 위치를 `PATH`에 추가하거나 전체 경로로 실행합니다.
 3. OpenSSH 클라이언트를 설치하고 `~/.ssh/config`에 서버를 등록합니다. 예를 들어 `Host home-server`에 `HostName`, `User`, 필요하면 `IdentityFile`을 지정합니다. 최초 접속은 `ssh home-server`로 서버 지문을 확인합니다. 암호가 걸린 SSH 키는 SSH 에이전트에 로드합니다. CLI 연결은 이미 설정된 SSH 인증을 사용합니다.
 4. Android Studio에서 사용하는 SDK의 Platform-Tools를 설치합니다. 선택된 ADB 경로는 연결 시작 시 출력됩니다. 다르면 `remote-android connect <이름> --adb "<SDK의 adb 경로>"`로 지정합니다.
 

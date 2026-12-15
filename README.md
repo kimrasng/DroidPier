@@ -1,31 +1,85 @@
 # DroidPier
 
-DroidPier는 사설망의 Android 기기를 SSH로 연결해 개발 PC의 Android Studio에서 사용할 수 있게 하는 `remote-android` CLI입니다. 앱 소스와 Gradle 빌드는 개발 PC에 두고, 서버에서 AVD를 실행하거나 서버가 접근할 수 있는 실기기를 연결합니다.
+한국어 | [English](README.en.md)
 
-현재는 개발 단계입니다. Go 테스트와 플랫폼별 빌드를 수행할 수 있으며, 실제 Ubuntu/KVM·Android Studio·실기기 조합은 [검증 현황](docs/compatibility.md)에 기록합니다.
+**내 서버에서 Android 에뮬레이터를 실행하고, 가벼워진 노트북에서 개발하세요.**
 
-## 개발 시작
+DroidPier는 직접 운영하는 집 서버나 호스팅 서버의 Android 가상 기기(AVD)를 SSH로 개발 PC에 연결합니다. 에뮬레이터의 CPU·GPU·메모리 부담을 서버로 옮기고, Android Studio와 앱 소스, Gradle 빌드는 PC에서 사용합니다. 서버가 접근할 수 있는 Android 실기기도 무선 디버깅으로 연결할 수 있습니다.
 
-Go 1.26.11 이상으로 빌드합니다. 웹 콘솔을 소스에서 빌드할 때는 Node.js 24 이상이 필요합니다. 먼저 프론트엔드를 빌드하면 Go가 그 결과물을 실행 파일에 포함합니다.
+> **개발 중:** 실제 Ubuntu/KVM 서버, AVD 키 인증, Android Studio 및 실기기 연결은 아직 검증되지 않았습니다. 아래 명령은 구현된 사용 흐름이며, 지원이 확인된 환경은 아직 없습니다. [검증 현황](docs/compatibility.md)을 확인하세요.
 
-```sh
-npm ci --prefix web
-npm run build --prefix web
-go test ./...
-go build -o bin/remote-android ./cmd/remote-android
-./bin/remote-android --help
+## 이런 분께
+
+- 노트북에서 Android Studio와 에뮬레이터를 함께 실행하기 부담스러운 분
+- 집이나 직접 관리하는 서버의 자원을 활용하고 싶은 분
+- 여러 원격 기기를 CLI로 연결하고 웹에서 관리하고 싶은 분
+
+## 동작 구조
+
+```mermaid
+flowchart LR
+    PC["개발 PC<br/>Android Studio · ADB · Gradle"] -->|"SSH 터널"| Server["내 서버<br/>remote-android"]
+    Server --> AVD["Android 에뮬레이터 · AVD"]
+    Server -->|"사설 네트워크"| Phone["Android 실기기<br/>무선 디버깅"]
 ```
 
-Windows PowerShell에서는 `go build -o bin/remote-android.exe ./cmd/remote-android`로 빌드합니다. 웹 콘솔 없이 CLI만 쓸 경우 npm 단계는 생략할 수 있습니다. 배포 바이너리는 웹을 포함하며 실행 시 Node.js가 필요하지 않습니다. Android 연결에는 네이티브 OpenSSH 클라이언트와 Android Studio가 쓰는 SDK Platform-Tools가 필요합니다.
+앱 빌드는 개발 PC에서 실행됩니다. 원격 Gradle 빌드는 제공하지 않습니다. 실기기는 서버에서 해당 기기의 IP와 무선 디버깅 포트에 접근할 수 있어야 합니다.
 
-- [한국어 빠른 시작](docs/quickstart.ko.md)
-- [웹 관리 콘솔](docs/web.ko.md): 사용자, 기기 할당, AVD 생성·시작·중지
-- [호환성 및 실장비 검증 현황](docs/compatibility.md)
-- [실장비 검증 절차](qa/README.md)
-- [기능 범위와 배포 완료 조건](plan.md)
+## 빠른 시작: 서버의 AVD
 
-## CI 및 릴리스
+개발 PC와 서버에 `remote-android`를 준비합니다. [릴리스 페이지](https://github.com/kimrasng/DroidPier/releases)에 사용 가능한 파일이 없다면 [소스에서 빌드](docs/development.ko.md)하세요. 개발 PC에는 OpenSSH와 Android Studio가 사용하는 SDK Platform-Tools가 필요합니다.
 
-GitHub 저장소에 연결한 뒤 브랜치 푸시와 PR에서 [CI](.github/workflows/ci.yml)가 Linux·macOS·Windows의 테스트, `go vet`, 빌드와 배포 대상 교차 빌드를 실행합니다.
+1. **서버 준비:** Ubuntu 24.04 x86-64에서 SSH, KVM, Java와 Android SDK 명령줄 도구를 준비하고 진단합니다. 외부 서버라면 KVM 사용 가능 여부도 확인하세요.
 
-`v0.1.0-rc.1`이나 `v0.1.0` 형식의 태그가 GitHub에 푸시되면 [Release](.github/workflows/release.yml)가 CI를 다시 통과한 뒤 macOS ARM64·x86-64, Linux x86-64, Windows x86-64 아카이브와 `SHA256SUMS`를 GitHub Release에 올립니다. 접미사가 있는 태그는 사전 릴리스로 게시됩니다. 실장비 검증이 끝나기 전에는 정식 지원 버전 태그를 만들지 않습니다.
+   ```sh
+   remote-android host doctor
+   ```
+
+2. **AVD 생성 및 시작:** 개발 PC에서 Android Studio가 사용하는 `adbkey.pub` 공개 키를 서버에 전달한 뒤 실행합니다. 개인 키는 전달하지 않습니다. 바이너리는 systemd가 사용할 수 있는 고정 경로에 설치하세요.
+
+   ```sh
+   remote-android avd create dev35 --api 35 --adb-public-key ./adbkey.pub
+   remote-android avd start dev35
+   remote-android avd status dev35
+   ```
+
+3. **개발 PC에서 연결:** SSH 설정에 등록한 서버 별칭과 위에서 확인한 ADB 포트를 사용합니다. `5555`는 예시입니다.
+
+   ```sh
+   remote-android profile add dev35 --ssh home-server --avd-port 5555
+   remote-android connect dev35
+   ```
+
+연결 후 Android Studio에서 표시된 기기를 선택해 실행 또는 디버깅합니다. `Ctrl+C`로 PC의 연결을 종료하고, AVD를 중지하려면 서버에서 `remote-android avd stop dev35`를 실행합니다. 이 전체 흐름은 실환경 검증 전입니다.
+
+SSH 설정, SDK 준비, 실기기 페어링과 문제 해결은 [빠른 시작 문서](docs/quickstart.ko.md)를 참고하세요.
+
+## 웹 관리 콘솔
+
+관리자는 웹 콘솔에서 사용자와 기기 할당을 관리하고 AVD를 생성·시작·중지할 수 있습니다. 사용자는 자신에게 할당된 기기와 연결 명령을 확인할 수 있습니다. [웹 콘솔 사용법](docs/web.ko.md)
+
+웹 할당은 대시보드에 표시할 기기를 제어합니다. 할당 해제나 계정 비활성화만으로 기존 SSH 접근 권한 또는 ADB 인증이 철회되지는 않습니다.
+
+## 현재 상태와 로드맵
+
+- [x] SSH 연결 CLI, 기기 프로필 및 실기기 무선 디버깅 연결 구현
+- [x] Linux AVD 관리와 웹 관리 콘솔 구현
+- [x] 자동 테스트와 CI·릴리스 워크플로 구성
+- [ ] 실제 Ubuntu/KVM 서버에서 AVD 생성, 실행 유지 및 데이터 보존 검증
+- [ ] AVD 공개 키 인증과 미등록 키 거부 검증
+- [ ] 실기기 페어링·재연결 및 Android Studio 실행·디버깅 검증
+- [ ] 실제 환경의 호환성과 성능 측정 결과 공개
+
+체크된 항목은 구현을 뜻하며 실환경 지원을 보증하지 않습니다. 검증 기준은 [호환성 문서](docs/compatibility.md)와 [검증 절차](qa/README.md)에 있습니다.
+
+## 문서
+
+- [빠른 시작과 문제 해결](docs/quickstart.ko.md)
+- [웹 관리 콘솔](docs/web.ko.md)
+- [호환성과 검증 현황](docs/compatibility.md)
+- [개발·빌드·릴리스](docs/development.ko.md)
+- [구현 계획](plan.md)
+
+## 라이선스
+
+[Apache License 2.0](LICENSE) · Copyright 2026 Dohyun Kim. 프로젝트 고지는 [NOTICE](NOTICE)를 참고하세요.
