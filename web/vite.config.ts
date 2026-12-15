@@ -18,6 +18,7 @@ export default defineConfig({
     rolldownOptions: {
       input: fileURLToPath(new URL("./src/main.tsx", import.meta.url)),
       output: {
+        inlineDynamicImports: true,
         entryFileNames: "app.js",
         assetFileNames: "app[extname]",
       },

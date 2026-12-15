@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -199,11 +200,15 @@ func (s *server) router() http.Handler {
 	mux.HandleFunc("POST /avds/create", s.post(true, s.createAVD))
 	mux.HandleFunc("POST /avds/state", s.post(true, s.setAVDState))
 	protected := http.NewCrossOriginProtection().Handler(mux)
+	policy := "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	if os.Getenv("DROIDPIER_DEV_TOOLS") == "1" {
+		policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://www.react-grab.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", policy)
 		target, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			target = strings.Trim(r.Host, "[]")

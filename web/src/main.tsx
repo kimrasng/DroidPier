@@ -4,6 +4,10 @@ import { Login } from "@/components/login"
 import type { DashboardPage } from "@/page"
 import "./index.css"
 
+if (import.meta.env.VITE_REACT_GRAB) {
+  void import("react-grab")
+}
+
 const container = document.getElementById("app")
 if (container?.dataset.view) {
   const view = JSON.parse(container.dataset.view)

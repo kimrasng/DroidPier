@@ -49,3 +49,15 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 home-server
 React 화면은 `web/src/components/`, shadcn/ui 프리미티브는 `web/src/components/ui/`에 있습니다. 프리미티브는 shadcn/ui의 [New York v4 레지스트리](https://github.com/shadcn-ui/ui/tree/e4734c7c1a09272e5fad0713cee2b35979eedad4/apps/v4/registry/new-york-v4/ui)에서 가져왔습니다. React는 Go가 내려준 화면 데이터로 렌더링하고 폼을 기존 경로에 제출합니다.
 
 화면을 바꾼 뒤 `npm run build --prefix web`을 실행하고 Go 바이너리를 다시 빌드합니다. 빌드된 CSS와 JavaScript는 Git에 포함하지 않습니다.
+
+### React Grab
+
+개발 중에는 [React Grab](https://www.react-grab.com/)으로 화면 요소의 컴포넌트와 파일 위치를 복사해 에이전트에 전달할 수 있습니다. 일반 빌드와 배포 바이너리에는 포함되지 않습니다.
+
+```sh
+npm run build:dev --prefix web
+go build -o bin/remote-android ./cmd/remote-android
+DROIDPIER_DEV_TOOLS=1 ./bin/remote-android web serve
+```
+
+콘솔에서 요소 위에 마우스를 올리고 macOS는 `⌘C`, Windows·Linux는 `Ctrl+C`를 누릅니다. `DROIDPIER_DEV_TOOLS=1`은 React Grab이 필요한 인라인 스타일과 `www.react-grab.com` 연결만 보안 정책에서 허용하므로 신뢰할 수 있는 로컬 개발에서만 사용하세요. 개발용 빌드를 만든 뒤에는 `npm run build --prefix web`으로 일반 빌드를 다시 만듭니다.
