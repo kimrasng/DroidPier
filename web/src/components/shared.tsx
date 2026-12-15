@@ -1,5 +1,7 @@
 import { useId, type ComponentProps, type ReactNode } from "react"
 import { Cable, CheckCircle2, ChevronDown, CircleAlert, Info } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   Card,
@@ -13,13 +15,13 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
-export function Brand() {
+export function Brand({ inverted = false }: { inverted?: boolean }) {
   return (
-    <a href="/" className="inline-flex w-fit items-center gap-3 rounded-md font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4">
-      <span className="grid size-9 place-items-center rounded-lg bg-primary text-primary-foreground">
-        <Cable className="size-5" aria-hidden="true" />
+    <a href="/" className="inline-flex w-fit items-center gap-2 rounded-md font-semibold tracking-tight">
+      <span className={cn("grid size-8 place-items-center rounded-lg", inverted ? "bg-primary-foreground text-primary" : "bg-primary text-primary-foreground")}>
+        <Cable className="size-4" aria-hidden="true" />
       </span>
-      <span className="text-lg">DroidPier</span>
+      <span className="text-base">DroidPier</span>
     </a>
   )
 }
@@ -95,15 +97,7 @@ export function Message({
 }) {
   const Icon = { info: Info, success: CheckCircle2, error: CircleAlert }[kind]
   return (
-    <Alert
-      variant={kind === "error" ? "destructive" : "default"}
-      role={kind === "error" ? "alert" : "status"}
-      className={cn(
-        kind === "info" && "border-blue-200 bg-blue-50 text-blue-800",
-        kind === "success" && "border-emerald-200 bg-emerald-50 text-emerald-800",
-        kind === "error" && "border-red-200 bg-red-50",
-      )}
-    >
+    <Alert variant={kind === "error" ? "destructive" : "default"} role={kind === "error" ? "alert" : "status"}>
       <Icon aria-hidden="true" />
       {title && <AlertTitle>{title}</AlertTitle>}
       <AlertDescription className="break-words">{children}</AlertDescription>
@@ -133,12 +127,14 @@ export function FormCard({
 
 export function Details({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <details className="group border-t pt-3">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-4 [&::-webkit-details-marker]:hidden">
-        {title}
-        <ChevronDown className="size-4 group-open:rotate-180" aria-hidden="true" />
-      </summary>
-      <div className="pt-4">{children}</div>
-    </details>
+    <Collapsible className="group/details border-t pt-3">
+      <CollapsibleTrigger asChild>
+        <Button variant="ghost" size="sm" className="w-full justify-between px-2">
+          {title}
+          <ChevronDown className="transition-transform group-data-[state=open]/details:rotate-180" aria-hidden="true" />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="px-2 pt-4">{children}</CollapsibleContent>
+    </Collapsible>
   )
 }

@@ -1,20 +1,44 @@
-import { useId } from "react"
+import { useId, useState } from "react"
 import { Monitor, Play, Smartphone, Square, Terminal } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Details, FormCard, InputField, PostForm } from "@/components/shared"
 import type { Account, Device } from "@/page"
 
-function OwnerOptions({ users }: { users: Account[] }) {
-  return users.map((user) => (
-    <NativeSelectOption key={user.Username} value={user.Username}>
-      {user.DisplayName === user.Username ? user.Username : `${user.DisplayName} (${user.Username})`}
-      {user.Disabled ? " · 비활성" : ""}
-    </NativeSelectOption>
-  ))
+const unassigned = "__unassigned__"
+
+function OwnerSelect({ id, name, users, defaultValue, allowEmpty, placeholder, describedBy }: {
+  id: string
+  name: string
+  users: Account[]
+  defaultValue: string
+  allowEmpty: boolean
+  placeholder?: string
+  describedBy?: string
+}) {
+  const [value, setValue] = useState(defaultValue || (allowEmpty ? unassigned : ""))
+  return (
+    <>
+      <input type="hidden" name={name} value={value === unassigned ? "" : value} />
+      <Select value={value} onValueChange={setValue}>
+        <SelectTrigger id={id} className="w-full min-w-0" aria-describedby={describedBy}>
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectContent>
+          {allowEmpty && <SelectItem value={unassigned}>미할당</SelectItem>}
+          {users.map((user) => (
+            <SelectItem key={user.Username} value={user.Username}>
+              {user.DisplayName === user.Username ? user.Username : `${user.DisplayName} (${user.Username})`}
+              {user.Disabled ? " · 비활성" : ""}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </>
+  )
 }
 
 export function DeviceCard({ device, users, csrf, admin }: {
@@ -31,7 +55,7 @@ export function DeviceCard({ device, users, csrf, admin }: {
     <Card className="min-w-0 gap-4">
       <CardHeader className="grid-cols-[minmax(0,1fr)_auto] gap-x-2">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-secondary text-primary">
+          <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
             <Icon className="size-5" aria-hidden="true" />
           </span>
           <div className="min-w-0">
@@ -44,7 +68,7 @@ export function DeviceCard({ device, users, csrf, admin }: {
         </Badge>
       </CardHeader>
       <CardContent className="grid gap-4">
-        <dl className="grid grid-cols-2 gap-3 rounded-lg bg-muted/70 px-3 py-3 text-sm sm:px-4">
+        <dl className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/40 px-3 py-3 text-sm sm:px-4">
           <div><dt className="text-xs text-muted-foreground">할당 사용자</dt><dd className="mt-0.5 break-all font-medium">{device.Owner || "미할당"}</dd></div>
           <div><dt className="text-xs text-muted-foreground">연결 포트</dt><dd className="mt-0.5 font-medium tabular-nums">{device.Port || "—"}</dd></div>
           {!!device.API && <div><dt className="text-xs text-muted-foreground">Android API</dt><dd className="mt-0.5 font-medium tabular-nums">{device.API}</dd></div>}
@@ -52,8 +76,8 @@ export function DeviceCard({ device, users, csrf, admin }: {
         </dl>
         {device.Detail && <p className="break-words text-sm text-muted-foreground">{device.Detail}</p>}
         {device.Commands?.length ? (
-          <div className="min-w-0 rounded-lg bg-[#18253d] p-3 text-blue-50">
-            <p className="mb-2 flex items-center gap-2 text-xs font-medium text-blue-100">
+          <div className="min-w-0 rounded-lg border bg-muted p-3">
+            <p className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
               <Terminal className="size-4" aria-hidden="true" /> 연결 명령어
             </p>
             {device.Commands.map((command) => (
@@ -64,11 +88,16 @@ export function DeviceCard({ device, users, csrf, admin }: {
         {device.CanAssign && (
           <PostForm action="/devices/assign" csrf={csrf} hidden={{ kind: device.Kind, name: device.Name }} className="grid gap-2">
             <Label htmlFor={ownerId}>사용자 할당</Label>
-            <div className="flex items-center gap-2 [&_[data-slot=native-select-wrapper]]:min-w-0 [&_[data-slot=native-select-wrapper]]:flex-1">
-              <NativeSelect id={ownerId} name="owner" defaultValue={device.Owner}>
-                <NativeSelectOption value="">미할당</NativeSelectOption>
-                <OwnerOptions users={users.filter((user) => !user.Disabled || user.Username === device.Owner)} />
-              </NativeSelect>
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <OwnerSelect
+                  id={ownerId}
+                  name="owner"
+                  defaultValue={device.Owner}
+                  allowEmpty
+                  users={users.filter((user) => !user.Disabled || user.Username === device.Owner)}
+                />
+              </div>
               <Button type="submit" variant="outline">변경</Button>
             </div>
           </PostForm>
@@ -119,12 +148,17 @@ export function AddDevices({ csrf, users, busy }: { csrf: string; users: Account
             <InputField name="name" label="AVD 이름" required />
             <InputField name="api" label="Android API" type="number" min={21} max={100} defaultValue={35} required />
           </div>
-          <div className="grid gap-2 [&_[data-slot=native-select-wrapper]]:w-full">
+          <div className="grid gap-2">
             <Label htmlFor="avd-owner">할당 사용자</Label>
-            <NativeSelect id="avd-owner" name="owner" defaultValue="" required aria-describedby="avd-owner-hint">
-              <NativeSelectOption value="">사용자 선택</NativeSelectOption>
-              <OwnerOptions users={users.filter((user) => !user.Disabled && user.HasKey)} />
-            </NativeSelect>
+            <OwnerSelect
+              id="avd-owner"
+              name="owner"
+              defaultValue=""
+              allowEmpty={false}
+              placeholder="사용자 선택"
+              describedBy="avd-owner-hint"
+              users={users.filter((user) => !user.Disabled && user.HasKey)}
+            />
             <p id="avd-owner-hint" className="text-xs text-muted-foreground">공개 키가 등록된 활성 사용자만 선택할 수 있습니다.</p>
           </div>
           <Button type="submit" disabled={busy} className="justify-self-start">AVD 생성</Button>
