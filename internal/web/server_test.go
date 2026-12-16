@@ -161,7 +161,7 @@ func testConsole(t *testing.T, f backend) (*server, string, string) {
 	}
 	t.Cleanup(func() { _ = st.db.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
-	s, err := newServer(ctx, st, f, "test-server", log.New(io.Discard, "", 0))
+	s, err := newServer(ctx, st, f, Config{SSHTarget: "test-server", StateDir: dir}, log.New(io.Discard, "", 0))
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -311,7 +311,7 @@ func TestRestartPreservesCatalogAndMarksInterruptedCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.db.Close()
-	if _, err := newServer(t.Context(), st, &fakeHost{}, "test-server", log.New(io.Discard, "", 0)); err != nil {
+	if _, err := newServer(t.Context(), st, &fakeHost{}, Config{SSHTarget: "test-server", StateDir: dir}, log.New(io.Discard, "", 0)); err != nil {
 		t.Fatal(err)
 	}
 	c, err := st.view()

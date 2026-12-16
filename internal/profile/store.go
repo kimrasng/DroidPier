@@ -24,11 +24,74 @@ type document struct {
 }
 
 func Open() (Store, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return Store{}, err
+	}
+	return Store{dir: dir}, nil
+}
+
+// ConfigDir is the per-user directory for profiles and web console links.
+func ConfigDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return Store{}, fmt.Errorf("locate user configuration: %w", err)
+		return "", fmt.Errorf("locate user configuration: %w", err)
 	}
-	return Store{dir: filepath.Join(dir, "remote-android")}, nil
+	return filepath.Join(dir, "remote-android"), nil
+}
+
+func (s Store) List() (map[string]Profile, error) {
+	lock, err := s.writeLock()
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	doc, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	return doc.Profiles, nil
+}
+
+func (s Store) Remove(name string) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	return s.edit(func(doc document) error {
+		if _, exists := doc.Profiles[name]; !exists {
+			return fmt.Errorf("profile %q was not found", name)
+		}
+		delete(doc.Profiles, name)
+		return nil
+	})
+}
+
+// SyncManaged replaces all web-managed profiles with the given set. A manual
+// profile with the same name as an assigned device is replaced and reported.
+func (s Store) SyncManaged(profiles []Profile) (replaced []string, err error) {
+	for _, p := range profiles {
+		if !p.Managed {
+			return nil, fmt.Errorf("profile %q is not web-managed", p.Name)
+		}
+		if err := p.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	err = s.edit(func(doc document) error {
+		for name, p := range doc.Profiles {
+			if p.Managed {
+				delete(doc.Profiles, name)
+			}
+		}
+		for _, p := range profiles {
+			if _, exists := doc.Profiles[p.Name]; exists {
+				replaced = append(replaced, p.Name)
+			}
+			doc.Profiles[p.Name] = p
+		}
+		return nil
+	})
+	return replaced, err
 }
 
 func (s Store) Add(p Profile) error {
@@ -69,8 +132,9 @@ func (s Store) Update(previous, next Profile) error {
 	if err := next.Validate(); err != nil {
 		return err
 	}
-	if previous.Name != next.Name || previous.Kind != Phone || next.Kind != Phone ||
-		previous.SSH != next.SSH {
+	unchanged := next
+	unchanged.Phone, unchanged.Port = previous.Phone, previous.Port
+	if previous.Kind != Phone || unchanged != previous {
 		return fmt.Errorf("only the saved phone address can be updated by connect")
 	}
 	return s.edit(func(doc document) error {

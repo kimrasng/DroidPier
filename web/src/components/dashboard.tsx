@@ -21,7 +21,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { ThemeToggle } from "@/components/theme"
-import { AddUserDialog, MyAccount, UsersTable } from "@/components/accounts"
+import { AddUserDialog, InstallCommand, MyAccount, UsersTable } from "@/components/accounts"
 import { AddDeviceDialog, DeviceCard, DeviceTable, DevicesEmpty } from "@/components/devices"
 import { Message, PageHeader, PostForm } from "@/components/shared"
 import type { Account, DashboardPage } from "@/page"
@@ -95,7 +95,7 @@ function AppSidebar({ viewer, view, csrf }: { viewer: Account; view: View; csrf:
                       <item.icon aria-hidden="true" />
                       <span>{labels[item.id]}</span>
                       {item.id === "account" && !viewer.HasKey && (
-                        <span className="ml-auto size-2 rounded-full bg-destructive" role="img" aria-label="공개 키 미등록" />
+                        <span className="ml-auto size-2 rounded-full bg-destructive" role="img" aria-label="노트북 미연결" />
                       )}
                     </a>
                   </SidebarMenuButton>
@@ -140,10 +140,10 @@ function Notices({ page, view, loadedView }: { page: DashboardPage; view: View; 
       {view === "devices" && !page.Viewer.HasKey && (
         <Message
           kind="info"
-          title="ADB 공개 키를 등록하세요"
-          action={<Button asChild size="sm" variant="outline"><a href="#account">내 계정에서 등록</a></Button>}
+          title="노트북을 연결하세요"
+          action={<Button asChild size="sm" variant="outline"><a href="#account">내 계정에서 설치 명령 만들기</a></Button>}
         >
-          가상 기기(AVD)에 연결하려면 공개 키가 필요합니다.
+          설치 명령 한 줄로 개발 PC에 remote-android를 설치하고 ADB 공개 키를 등록합니다.
         </Message>
       )}
     </div>
@@ -193,7 +193,9 @@ function DevicesView({ page, loadedView }: { page: DashboardPage; loadedView: Vi
       )}
       {viewer.Admin && devices.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          웹에서 할당해도 SSH·ADB 접근 권한은 바뀌지 않습니다. 화면에 표시되는 기기만 달라집니다.
+          {page.Forwarding
+            ? "설치 명령으로 연결한 노트북은 할당된 기기로만 SSH 전달이 허용되고, 할당을 바꾸면 바로 반영됩니다. 서버의 기존 SSH 계정 권한은 바뀌지 않습니다."
+            : "웹에서 할당해도 SSH·ADB 접근 권한은 바뀌지 않습니다. 화면에 표시되는 기기만 달라집니다."}
         </p>
       )}
     </>
@@ -230,18 +232,32 @@ export function Dashboard({ page }: { page: DashboardPage }) {
             <>
               <PageHeader
                 title="사용자"
-                description="멤버 계정과 ADB 공개 키를 관리합니다."
+                description="멤버 계정, ADB 공개 키와 연결된 노트북을 관리합니다."
                 action={<AddUserDialog csrf={page.CSRF} />}
               />
               <Notices page={page} view="users" loadedView={loadedView} />
-              <UsersTable users={members} csrf={page.CSRF} action={<AddUserDialog csrf={page.CSRF} />} />
+              {view === loadedView && page.Install && page.Install.Username !== viewer.Username && (
+                <Message kind="info" title={`@${page.Install.Username}의 노트북 설치 명령`}>
+                  <div className="mt-1 grid gap-2">
+                    <p>사용자에게 직접 전달하세요. 다른 사람이 먼저 실행하면 그 PC가 이 계정으로 연결됩니다.</p>
+                    <InstallCommand install={page.Install} />
+                  </div>
+                </Message>
+              )}
+              <UsersTable
+                users={members}
+                csrf={page.CSRF}
+                action={<AddUserDialog csrf={page.CSRF} />}
+                laptops={page.Laptops ?? []}
+                installHelp={page.InstallHelp}
+              />
             </>
           )}
           {view === "account" && (
             <>
               <PageHeader title="내 계정" description={`${viewer.DisplayName} · @${viewer.Username}`} />
               <Notices page={page} view="account" loadedView={loadedView} />
-              <MyAccount user={viewer} csrf={page.CSRF} />
+              <MyAccount page={page} />
             </>
           )}
           <footer className="flex flex-wrap items-center justify-end gap-x-3 pt-6 text-xs text-muted-foreground">

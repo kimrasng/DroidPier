@@ -49,6 +49,48 @@ func TestPhoneUpdateRefusesStaleSnapshot(t *testing.T) {
 	}
 }
 
+func TestSyncManagedKeepsManualProfiles(t *testing.T) {
+	store := Store{dir: t.TempDir()}
+	manual := Profile{Name: "home", Kind: AVD, SSH: "home", Port: 5555}
+	clash := Profile{Name: "avd-dev35", Kind: AVD, SSH: "home", Port: 5555}
+	for _, p := range []Profile{manual, clash} {
+		if err := store.Add(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	managed := Profile{Name: "avd-dev35", Kind: AVD, SSH: "dev@100.64.0.10", Port: 5555, SSHPort: 2222,
+		Identity: filepath.Join(t.TempDir(), "id key"), KnownHosts: filepath.Join(t.TempDir(), "known hosts"), Managed: true}
+	replaced, err := store.SyncManaged([]Profile{managed})
+	if err != nil || len(replaced) != 1 || replaced[0] != "avd-dev35" {
+		t.Fatalf("replaced %v, %v", replaced, err)
+	}
+	if saved, err := store.Get("avd-dev35"); err != nil || saved != managed {
+		t.Fatalf("got %+v, %v", saved, err)
+	}
+	if _, err := store.SyncManaged(nil); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := store.List()
+	if err != nil || len(profiles) != 1 || profiles["home"] != manual {
+		t.Fatalf("unlinking must only remove managed profiles: %+v, %v", profiles, err)
+	}
+	if _, err := store.SyncManaged([]Profile{{Name: "x", Kind: AVD, SSH: "h", Port: 1}}); err == nil {
+		t.Fatal("an unmanaged profile must not be synced")
+	}
+}
+
+func TestDeviceNameIsAlwaysValid(t *testing.T) {
+	for _, device := range []string{"dev35", "Pixel_8 Pro", "a-very-long-device-name-that-exceeds-the-limit"} {
+		name := DeviceName(Phone, device)
+		if err := ValidateName(name); err != nil {
+			t.Errorf("%s: %v", device, err)
+		}
+	}
+	if got := DeviceName(AVD, "dev35"); got != "avd-dev35" {
+		t.Fatalf("got %s", got)
+	}
+}
+
 func TestConnectionLocksAreScopedToProfile(t *testing.T) {
 	store := Store{dir: t.TempDir()}
 	closeFirst, err := store.LockConnection("dev35")

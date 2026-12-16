@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"testing"
+
+	"droidpier/internal/profile"
 )
 
 func TestSSHReadinessRequiresForwardAndClientLoop(t *testing.T) {
@@ -38,6 +41,25 @@ func TestSSHPortCollisionNeverBecomesReady(t *testing.T) {
 	case <-log.ready:
 		t.Fatal("another process's port must not be treated as ready")
 	default:
+	}
+}
+
+func TestLinkedProfileIgnoresUserSSHConfig(t *testing.T) {
+	p := profile.Profile{Name: "avd-dev35", Kind: profile.AVD, SSH: "dev@100.64.0.10", Port: 5555, SSHPort: 2222,
+		Identity:   "/Users/min/Library/Application Support/remote-android/id_ed25519",
+		KnownHosts: "/Users/min/Library/Application Support/remote-android/known%hosts", Managed: true}
+	got := strings.Join(profileOptions(p), " ")
+	for _, want := range []string{
+		"-F none", `IdentityFile="/Users/min/Library/Application Support/remote-android/id_ed25519"`, "IdentitiesOnly=yes",
+		`UserKnownHostsFile="/Users/min/Library/Application Support/remote-android/known%%hosts"`, "GlobalKnownHostsFile=none", "-p 2222",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %s", want, got)
+		}
+	}
+	p.Identity, p.KnownHosts, p.SSHPort = "", "", 0
+	if options := profileOptions(p); options != nil {
+		t.Fatalf("profiles without a dedicated key must keep using ~/.ssh/config: %v", options)
 	}
 }
 

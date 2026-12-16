@@ -99,6 +99,38 @@ func findADB(explicit string) (string, error) {
 	return "", fmt.Errorf("ADB not found; install SDK Platform-Tools and pass --adb with the executable Android Studio uses")
 }
 
+// ADBPublicKey returns the selected adb executable and the public key of its
+// user key pair, starting the local ADB server once to generate it if needed.
+func ADBPublicKey(ctx context.Context, explicit string) (string, []byte, error) {
+	a, err := openADB(ctx, explicit)
+	if err != nil {
+		return "", nil, err
+	}
+	dir := os.Getenv("ANDROID_USER_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", nil, err
+		}
+		dir = filepath.Join(home, ".android")
+	}
+	path := filepath.Join(dir, "adbkey.pub")
+	key, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		if _, err := a.checkServer(ctx); err != nil {
+			return "", nil, err
+		}
+		if output, err := a.run(ctx, nil, "start-server"); err != nil {
+			return "", nil, fmt.Errorf("start the local ADB server: %s: %w", printable(output), err)
+		}
+		key, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("read the ADB public key %s: %w", path, err)
+	}
+	return a.path, key, nil
+}
+
 func (a adbClient) run(ctx context.Context, input io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, a.path, args...)
 	cmd.Stdin = input

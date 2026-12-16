@@ -3,7 +3,9 @@ package profile
 import (
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 type Kind string
@@ -18,12 +20,18 @@ var (
 	sshTarget   = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 )
 
+// Profile describes one remote device. SSHPort, Identity and KnownHosts are
+// set for profiles linked to a web console, which do not use ~/.ssh/config.
 type Profile struct {
-	Name  string `json:"-"`
-	SSH   string `json:"ssh"`
-	Kind  Kind   `json:"kind"`
-	Phone string `json:"phone,omitempty"`
-	Port  int    `json:"port"`
+	Name       string `json:"-"`
+	SSH        string `json:"ssh"`
+	Kind       Kind   `json:"kind"`
+	Phone      string `json:"phone,omitempty"`
+	Port       int    `json:"port"`
+	SSHPort    int    `json:"ssh_port,omitempty"`
+	Identity   string `json:"identity,omitempty"`
+	KnownHosts string `json:"known_hosts,omitempty"`
+	Managed    bool   `json:"managed,omitempty"`
 }
 
 func ValidateName(name string) error {
@@ -31,6 +39,21 @@ func ValidateName(name string) error {
 		return fmt.Errorf("invalid profile name %q: use 1–32 lowercase letters, digits or hyphens, starting with a letter or digit", name)
 	}
 	return nil
+}
+
+// DeviceName derives the profile name used for a device assigned in the web console.
+func DeviceName(kind Kind, device string) string {
+	name := string(kind) + "-" + strings.ToLower(device)
+	name = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			return r
+		}
+		return '-'
+	}, name)
+	if len(name) > 32 {
+		name = strings.TrimRight(name[:32], "-")
+	}
+	return name
 }
 
 func (p Profile) Validate() error {
@@ -42,6 +65,17 @@ func (p Profile) Validate() error {
 	}
 	if p.Port < 1 || p.Port > 65535 {
 		return fmt.Errorf("invalid device port %d: use a port from 1 through 65535", p.Port)
+	}
+	if p.SSHPort < 0 || p.SSHPort > 65535 {
+		return fmt.Errorf("invalid SSH port %d", p.SSHPort)
+	}
+	for _, path := range []string{p.Identity, p.KnownHosts} {
+		if path != "" && (!filepath.IsAbs(path) || strings.ContainsAny(path, "\"\r\n\x00")) {
+			return fmt.Errorf("invalid SSH file path %q: use an absolute path without quotes", path)
+		}
+	}
+	if (p.Identity == "") != (p.KnownHosts == "") {
+		return fmt.Errorf("a dedicated SSH identity requires its own known_hosts file")
 	}
 	switch p.Kind {
 	case AVD:

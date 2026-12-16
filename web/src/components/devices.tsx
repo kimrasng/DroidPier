@@ -44,6 +44,8 @@ function OwnerSelect({ id, name, users, value, onChange, placeholder, describedB
   )
 }
 
+const manualHint = "내 계정에서 노트북을 연결했다면 자동으로 연결됩니다. 아래 명령은 서버 SSH 계정으로 직접 연결할 때 개발 PC의 터미널에서 순서대로 실행합니다."
+
 const commandLabels: Record<Device["Kind"], string[]> = {
   avd: ["1. 프로필 등록 (처음 한 번)", "2. 연결"],
   phone: ["1. 프로필 등록 (처음 한 번)", "2. 페어링하며 연결 (처음 한 번)", "3. 이후 연결"],
@@ -107,7 +109,7 @@ function ConnectDialog({ device }: { device: Device }) {
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{device.Name} 연결 방법</DialogTitle>
-          <DialogDescription>개발 PC의 터미널에서 순서대로 실행하세요.</DialogDescription>
+          <DialogDescription>{manualHint}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           {device.Commands?.map((command, index) => (
@@ -163,7 +165,7 @@ export function DeviceCard({ device, users, csrf, admin }: {
         {device.Detail && isAVD && <p className="text-sm text-muted-foreground">{device.Detail}</p>}
         {device.Commands?.length ? (
           <Disclosure title="연결 방법" defaultOpen={!admin}>
-            <p className="text-xs text-muted-foreground">개발 PC의 터미널에서 순서대로 실행하세요.</p>
+            <p className="text-xs text-muted-foreground">{manualHint}</p>
             {device.Commands.map((command, index) => (
               <CopyLine key={command} label={commandLabels[device.Kind][index]} text={command} />
             ))}

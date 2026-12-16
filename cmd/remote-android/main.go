@@ -5,12 +5,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
+	"sort"
+	"strconv"
 	"syscall"
 
 	"droidpier/internal/client"
 	"droidpier/internal/host"
+	"droidpier/internal/link"
 	"droidpier/internal/profile"
 )
 
@@ -25,12 +29,19 @@ Server (Ubuntu x86-64):
   remote-android web --help
 
 Development PC:
+  remote-android join URL TOKEN [--adb PATH] [--name NAME] [--no-service]
+  remote-android agent
+  remote-android leave
   remote-android profile add NAME --ssh TARGET --avd-port PORT
   remote-android profile add NAME --ssh TARGET --phone IP --port PORT
+  remote-android profile list | remove NAME
   remote-android connect NAME [--adb PATH] [--pair-port PORT] [--port PORT] [--phone IP]
+  remote-android pair NAME --pair-port PORT [--adb PATH]
 
   remote-android version
 
+join links this PC to a web console with the install token shown there and
+installs a background agent that keeps the assigned devices connected.
 Pass --port for a phone's updated connection port. Pass both --phone and --port
 if the IP also changed. --pair-port is the separate port shown with the pairing code.
 `
@@ -66,15 +77,41 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 		}
 		return host.Run(ctx, args, in, out, stderr)
 	case "profile":
-		if len(args) < 3 || args[1] != "add" {
-			return fmt.Errorf("usage: remote-android profile add NAME --ssh TARGET [--avd-port PORT | --phone IP --port PORT]")
+		switch {
+		case len(args) == 2 && args[1] == "list":
+			return listProfiles(out)
+		case len(args) == 3 && args[1] == "remove":
+			store, err := profile.Open()
+			if err != nil {
+				return err
+			}
+			return store.Remove(args[2])
+		case len(args) >= 3 && args[1] == "add":
+			return addProfile(args[2], args[3:], out)
 		}
-		return addProfile(args[2], args[3:], out)
+		return fmt.Errorf("usage: remote-android profile add NAME --ssh TARGET [--avd-port PORT | --phone IP --port PORT] | list | remove NAME")
 	case "connect":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: remote-android connect NAME [--adb PATH] [--pair-port PORT] [--port PORT] [--phone IP]")
 		}
 		return connect(ctx, args[1], args[2:], in, out, stderr)
+	case "pair":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: remote-android pair NAME --pair-port PORT [--adb PATH]")
+		}
+		return pair(ctx, args[1], args[2:], in, out, stderr)
+	case "join":
+		return join(ctx, args[1:], out)
+	case "agent":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: remote-android agent")
+		}
+		return link.RunAgent(ctx, out)
+	case "leave":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: remote-android leave")
+		}
+		return link.Leave(ctx, out)
 	default:
 		return fmt.Errorf("unknown command %q; use remote-android --help", args[0])
 	}
@@ -161,7 +198,7 @@ func connect(ctx context.Context, name string, args []string, in *os.File, out, 
 		PairingCode: func(ctx context.Context) ([]byte, error) {
 			return readPairingCode(ctx, in, stderr)
 		},
-		Connected: func() {
+		Connected: func(string) {
 			if p != saved {
 				if err := store.Update(saved, p); err != nil {
 					fmt.Fprintf(stderr, "Warning: connected, but the new phone endpoint was not saved: %v\n", err)
@@ -170,6 +207,82 @@ func connect(ctx context.Context, name string, args []string, in *os.File, out, 
 		},
 	}
 	return client.Connect(ctx, p, options, out, stderr)
+}
+
+func pair(ctx context.Context, name string, args []string, in *os.File, out, stderr io.Writer) error {
+	flags := flag.NewFlagSet("pair", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	adb := flags.String("adb", "", "")
+	pairPort := flags.Int("pair-port", 0, "")
+	if err := parseFlags(flags, args); err != nil {
+		return err
+	}
+	if *pairPort < 1 || *pairPort > 65535 {
+		return fmt.Errorf("--pair-port must be between 1 and 65535")
+	}
+	store, err := profile.Open()
+	if err != nil {
+		return err
+	}
+	p, err := store.Get(name)
+	if err != nil {
+		return err
+	}
+	// Pairing does not take the connection lock, so it works while the agent retries the phone.
+	return client.Pair(ctx, p, client.Options{
+		ADBPath:  *adb,
+		PairPort: *pairPort,
+		PairingCode: func(ctx context.Context) ([]byte, error) {
+			return readPairingCode(ctx, in, stderr)
+		},
+	}, out)
+}
+
+func join(ctx context.Context, args []string, out io.Writer) error {
+	usage := fmt.Errorf("usage: remote-android join URL TOKEN [--adb PATH] [--name NAME] [--no-service]")
+	if len(args) < 2 {
+		return usage
+	}
+	flags := flag.NewFlagSet("join", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	adb := flags.String("adb", "", "")
+	name := flags.String("name", "", "")
+	noService := flags.Bool("no-service", false, "")
+	if err := parseFlags(flags, args[2:]); err != nil {
+		return err
+	}
+	return link.Join(ctx, args[0], args[1], link.JoinOptions{ADBPath: *adb, Name: *name, Service: !*noService}, out)
+}
+
+func listProfiles(out io.Writer) error {
+	store, err := profile.Open()
+	if err != nil {
+		return err
+	}
+	profiles, err := store.List()
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(profiles))
+	for name := range profiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		p := profiles[name]
+		target := fmt.Sprintf("127.0.0.1:%d", p.Port)
+		if p.Kind == profile.Phone {
+			target = net.JoinHostPort(p.Phone, strconv.Itoa(p.Port))
+		}
+		managed := ""
+		if p.Managed {
+			managed = " (web)"
+		}
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%s via %s%s\n", name, p.Kind, target, p.SSH, managed); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func parseFlags(flags *flag.FlagSet, args []string) error {

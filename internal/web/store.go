@@ -37,11 +37,31 @@ type job struct {
 	Error   string
 }
 
+// laptop is a development PC linked with an install token. Secret is the
+// SHA-256 of its API credential; SSHKey may only forward to assigned devices.
+type laptop struct {
+	Owner    string
+	Name     string
+	Secret   []byte
+	SSHKey   string
+	Created  time.Time
+	LastSeen time.Time
+}
+
+// installToken is a single-use install command secret, stored as SHA-256.
+type installToken struct {
+	Owner   string
+	Secret  []byte
+	Expires time.Time
+}
+
 type catalog struct {
 	Users     map[string]account
 	Phones    map[string]phone
 	AVDOwners map[string]string
 	Jobs      map[string]job
+	Laptops   map[string]laptop
+	Installs  map[string]installToken
 }
 
 var (
@@ -80,6 +100,13 @@ func readCatalog(tx *bbolt.Tx) (catalog, error) {
 		if c.Users == nil || c.Phones == nil || c.AVDOwners == nil || c.Jobs == nil {
 			return catalog{}, errors.New("불완전한 웹 데이터베이스")
 		}
+		// Catalogs written before laptop linking have no laptop records.
+		if c.Laptops == nil {
+			c.Laptops = make(map[string]laptop)
+		}
+		if c.Installs == nil {
+			c.Installs = make(map[string]installToken)
+		}
 		return c, nil
 	}
 	return catalog{
@@ -87,6 +114,8 @@ func readCatalog(tx *bbolt.Tx) (catalog, error) {
 		Phones:    make(map[string]phone),
 		AVDOwners: make(map[string]string),
 		Jobs:      make(map[string]job),
+		Laptops:   make(map[string]laptop),
+		Installs:  make(map[string]installToken),
 	}, nil
 }
 

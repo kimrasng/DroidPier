@@ -14,31 +14,48 @@ type Options struct {
 	ADBPath     string
 	PairPort    int
 	PairingCode func(context.Context) ([]byte, error)
-	Connected   func()
+	// LocalPort is a preferred loopback port; another is chosen if it is busy.
+	LocalPort int
+	Connected func(serial string)
 }
 
-func Connect(ctx context.Context, p profile.Profile, options Options, out, stderr io.Writer) error {
+func prepare(ctx context.Context, p profile.Profile, options Options) (adbClient, sshClient, error) {
 	if err := p.Validate(); err != nil {
-		return err
+		return adbClient{}, sshClient{}, err
 	}
 	if options.PairPort != 0 &&
 		(p.Kind != profile.Phone || options.PairPort < 1 || options.PairPort > 65535 ||
 			options.PairPort == p.Port || options.PairingCode == nil) {
-		return fmt.Errorf("--pair-port requires a phone and a pairing port distinct from its connection port")
+		return adbClient{}, sshClient{}, fmt.Errorf("--pair-port requires a phone and a pairing port distinct from its connection port")
 	}
 	setup, cancelSetup := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelSetup()
 	adb, err := openADB(setup, options.ADBPath)
 	if err != nil {
-		cancelSetup()
-		return err
+		return adbClient{}, sshClient{}, err
 	}
-	_, err = adb.checkServer(setup)
+	if _, err = adb.checkServer(setup); err != nil {
+		return adbClient{}, sshClient{}, err
+	}
+	ssh, err := openSSH(setup, p)
+	return adb, ssh, err
+}
+
+// Pair pairs a phone through a temporary tunnel without opening a connection.
+func Pair(ctx context.Context, p profile.Profile, options Options, out io.Writer) error {
+	if options.PairPort == 0 {
+		return fmt.Errorf("--pair-port is required")
+	}
+	adb, ssh, err := prepare(ctx, p, options)
 	if err != nil {
-		cancelSetup()
 		return err
 	}
-	ssh, err := openSSH(setup, p.SSH)
-	cancelSetup()
+	fmt.Fprintf(out, "ADB: %s\n", adb.path)
+	return pairPhone(ctx, adb, ssh, p.Phone, options, out)
+}
+
+func Connect(ctx context.Context, p profile.Profile, options Options, out, stderr io.Writer) error {
+	adb, ssh, err := prepare(ctx, p, options)
 	if err != nil {
 		return err
 	}
@@ -51,7 +68,7 @@ func Connect(ctx context.Context, p profile.Profile, options Options, out, stder
 	}
 
 	startup, cancelStartup := context.WithTimeout(ctx, 20*time.Second)
-	t, err := ssh.openTunnel(startup, p.DeviceHost(), p.Port)
+	t, err := ssh.openTunnel(startup, p.DeviceHost(), p.Port, options.LocalPort)
 	cancelStartup()
 	if err != nil {
 		return err
@@ -97,7 +114,7 @@ func Connect(ctx context.Context, p profile.Profile, options Options, out, stder
 	}
 	cancelConnect()
 	if options.Connected != nil {
-		options.Connected()
+		options.Connected(t.serial)
 	}
 	fmt.Fprintf(out, "Connected %s as %s. Select the device in Android Studio. Press Ctrl+C to disconnect.\n", p.Name, t.serial)
 	if err := monitor(ctx, adb, p, t); err != nil {
@@ -109,7 +126,7 @@ func Connect(ctx context.Context, p profile.Profile, options Options, out, stder
 
 func pairPhone(ctx context.Context, adb adbClient, ssh sshClient, phone string, options Options, out io.Writer) error {
 	startup, cancelStartup := context.WithTimeout(ctx, 20*time.Second)
-	t, err := ssh.openTunnel(startup, phone, options.PairPort)
+	t, err := ssh.openTunnel(startup, phone, options.PairPort, 0)
 	cancelStartup()
 	if err != nil {
 		return err

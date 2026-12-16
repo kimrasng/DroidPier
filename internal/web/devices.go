@@ -37,6 +37,10 @@ type pageView struct {
 	Users                          []accountView
 	Devices                        []deviceView
 	JobBusy                        bool
+	Install                        *installView
+	InstallHelp                    string
+	Laptops                        []laptopView
+	Forwarding                     bool
 }
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +55,7 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	if sess, ok := s.sessions[user.token]; ok {
-		sess.notice = ""
+		sess.notice, sess.install = "", nil
 		s.sessions[user.token] = sess
 	}
 	s.mu.Unlock()
@@ -72,7 +76,8 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, user principa
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	page := pageView{Viewer: viewAccount(a), CSRF: user.csrf, Notice: notice, Error: issue}
+	page := pageView{Viewer: viewAccount(a), CSRF: user.csrf, Notice: notice, Error: issue,
+		Install: user.install, InstallHelp: s.installHelp(), Laptops: laptopViews(c, a), Forwarding: s.sshdConfigured()}
 	if a.Admin {
 		for _, member := range c.Users {
 			page.Users = append(page.Users, viewAccount(member))
@@ -147,11 +152,8 @@ func (s *server) commands(row deviceView) []string {
 	if row.Owner == "" {
 		return nil
 	}
-	name := row.Kind + "-" + row.Name
-	if profile.ValidateName(name) != nil {
-		name = "my-" + row.Kind
-	}
-	base := fmt.Sprintf("remote-android profile add %s --ssh %s", name, s.sshTarget)
+	name := profile.DeviceName(profile.Kind(row.Kind), row.Name)
+	base := fmt.Sprintf("remote-android profile add %s --ssh %s", name, s.SSHTarget)
 	connect := "remote-android connect " + name
 	if row.Kind == "phone" {
 		return []string{fmt.Sprintf("%s --phone %s --port %d", base, row.IP, row.Port), connect + " --pair-port <페어링-포트>", connect}
@@ -188,9 +190,13 @@ func hostMessage(err error) string {
 func (s *server) savePhone(w http.ResponseWriter, r *http.Request, user principal) {
 	name, ip, mode := r.PostForm.Get("name"), r.PostForm.Get("ip"), r.PostForm.Get("mode")
 	port, err := strconv.Atoi(r.PostForm.Get("port"))
-	record := profile.Profile{Name: name, SSH: s.sshTarget, Kind: profile.Phone, Phone: ip, Port: port}
+	record := profile.Profile{Name: name, SSH: s.SSHTarget, Kind: profile.Phone, Phone: ip, Port: port}
 	if err != nil || record.Validate() != nil || (mode != "create" && mode != "update") {
 		s.finish(w, r, user, formError("기기 이름, 무선 디버깅 IP와 연결 포트(1~65535)를 확인하세요."), "")
+		return
+	}
+	if serverAddress(netip.MustParseAddr(ip)) {
+		s.finish(w, r, user, formError("서버 자신의 주소는 실제 기기로 등록할 수 없습니다. 휴대폰의 무선 디버깅 IP를 입력하세요."), "")
 		return
 	}
 	ip = netip.MustParseAddr(ip).Unmap().String()
@@ -339,6 +345,7 @@ func (s *server) createAVD(w http.ResponseWriter, r *http.Request, user principa
 		if err != nil {
 			s.logger.Printf("AVD %s 생성 결과를 저장하지 못했습니다: %v", name, err)
 		}
+		s.syncKeys()
 	})
 	s.finish(w, r, user, nil, "AVD 생성을 시작했습니다. 작업 상태는 기기 목록에서 확인하세요.")
 }

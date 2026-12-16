@@ -251,6 +251,8 @@ func (s *server) finish(w http.ResponseWriter, r *http.Request, user principal, 
 		}
 		return
 	}
+	// Assignment, account and laptop changes all affect SSH forwarding rights.
+	s.syncKeys()
 	s.mu.Lock()
 	if sess, ok := s.sessions[user.token]; ok {
 		sess.notice = success

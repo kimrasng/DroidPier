@@ -15,7 +15,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -51,30 +53,96 @@ type session struct {
 	csrf     string
 	expires  time.Time
 	notice   string
+	install  *installView
 }
 
 type server struct {
+	Config
 	store     store
 	host      backend
-	sshTarget string
 	ctx       context.Context
 	logger    *log.Logger
 	templates *template.Template
+	hosts     map[string]bool
 	mu        sync.Mutex
 	sessions  map[string]session
 	logins    []time.Time
 	jobs      sync.WaitGroup
 	hostOps   sync.Mutex
+	keys      sync.Mutex
 	dummyHash []byte
+	// restartSSHD terminates forwarding sessions after permissions shrink.
+	restartSSHD func(context.Context) error
 }
 
-// Serve runs the dashboard on the host's loopback interface.
-func Serve(ctx context.Context, address, dir, sshTarget string, out io.Writer) error {
-	hostIP, _, err := net.SplitHostPort(address)
-	if err != nil || !isLoopback(hostIP) {
-		return errors.New("--listen에는 루프백 주소를 지정하세요 (예: 127.0.0.1:8080).")
+// Config holds the web console's runtime options.
+type Config struct {
+	Listen    []string
+	StateDir  string
+	SSHTarget string
+	// PublicURL is the tailnet URL embedded in laptop install commands.
+	PublicURL  string
+	ReleaseDir string
+}
+
+// Tailscale assigns tailnet addresses from these ranges; WireGuard encrypts the traffic.
+var tailnets = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
+
+func isTailnet(name string) bool {
+	ip, err := netip.ParseAddr(name)
+	if err != nil {
+		return false
 	}
-	if err := (profile.Profile{Name: "droidpier", Kind: profile.AVD, SSH: sshTarget, Port: 5555}).Validate(); err != nil {
+	ip = ip.Unmap()
+	for _, prefix := range tailnets {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkListen(address, flag string) (string, error) {
+	hostIP, _, err := net.SplitHostPort(address)
+	if err != nil || (!isLoopback(hostIP) && !isTailnet(hostIP)) {
+		return "", fmt.Errorf("%s에는 루프백 주소나 Tailscale 주소를 지정하세요 (예: 127.0.0.1:8080, 100.64.0.10:8080).", flag)
+	}
+	return hostIP, nil
+}
+
+func checkPublicURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || strings.TrimRight(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("--public-url은 http://HOST:PORT 형식이어야 합니다.")
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// Serve runs the dashboard on loopback and, when requested, tailnet addresses.
+func Serve(ctx context.Context, cfg Config, out io.Writer) error {
+	if len(cfg.Listen) == 0 {
+		cfg.Listen = []string{"127.0.0.1:8080"}
+	}
+	for _, address := range cfg.Listen {
+		hostIP, err := checkListen(address, "--listen")
+		if err != nil {
+			return err
+		}
+		if cfg.PublicURL == "" && !isLoopback(hostIP) {
+			cfg.PublicURL = "http://" + address
+		}
+	}
+	if cfg.PublicURL != "" {
+		var err error
+		if cfg.PublicURL, err = checkPublicURL(cfg.PublicURL); err != nil {
+			return err
+		}
+	}
+	if cfg.ReleaseDir == "" {
+		cfg.ReleaseDir = filepath.Join(cfg.StateDir, "releases")
+	}
+	if err := (profile.Profile{Name: "droidpier", Kind: profile.AVD, SSH: cfg.SSHTarget, Port: 5555}).Validate(); err != nil {
 		return fmt.Errorf("--ssh-target: %w", err)
 	}
 	for name := range staticFiles {
@@ -82,33 +150,52 @@ func Serve(ctx context.Context, address, dir, sshTarget string, out io.Writer) e
 			return errors.New("웹 리소스가 포함되지 않았습니다. npm ci --prefix web 및 npm run build --prefix web 실행 후 Go 바이너리를 다시 빌드하세요.")
 		}
 	}
-	st, err := openStore(dir)
+	st, err := openStore(cfg.StateDir)
 	if err != nil {
 		return err
 	}
 	defer st.db.Close()
 	serverCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s, err := newServer(serverCtx, st, host.Manager{}, sshTarget, log.New(out, "", log.LstdFlags))
+	s, err := newServer(serverCtx, st, host.Manager{}, cfg, log.New(out, "", log.LstdFlags))
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return err
+	var listeners []net.Listener
+	defer func() {
+		for _, l := range listeners {
+			l.Close()
+		}
+	}()
+	for _, address := range cfg.Listen {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, listener)
+		ip := listener.Addr().(*net.TCPAddr).IP
+		if !ip.IsLoopback() && !isTailnet(ip.String()) {
+			return errors.New("웹 콘솔은 루프백 또는 Tailscale 인터페이스에서만 실행할 수 있습니다.")
+		}
+		if !ip.IsLoopback() {
+			fmt.Fprintf(out, "DroidPier 웹: http://%s (평문 HTTP이므로 Tailscale 등 암호화된 사설망에서만 사용하세요)\n", listener.Addr())
+		} else {
+			fmt.Fprintf(out, "DroidPier 웹: http://%s\n", listener.Addr())
+		}
 	}
-	defer listener.Close()
-	if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
-		return errors.New("웹 콘솔은 루프백 인터페이스에서만 실행할 수 있습니다.")
+	if cfg.PublicURL != "" {
+		fmt.Fprintf(out, "노트북 설치 주소: %s/install.sh\n", cfg.PublicURL)
 	}
 	httpServer := &http.Server{
 		Handler: s.router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
-		WriteTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
+		WriteTimeout: 5 * time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		BaseContext: func(net.Listener) context.Context { return serverCtx },
 	}
-	fmt.Fprintf(out, "DroidPier 웹: http://%s\n", listener.Addr())
-	served := make(chan error, 1)
-	go func() { served <- httpServer.Serve(listener) }()
+	s.jobs.Go(func() { s.watchKeys() })
+	served := make(chan error, len(listeners))
+	for _, l := range listeners {
+		go func() { served <- httpServer.Serve(l) }()
+	}
 	select {
 	case <-ctx.Done():
 	case err = <-served:
@@ -129,7 +216,7 @@ func Serve(ctx context.Context, address, dir, sshTarget string, out io.Writer) e
 	return err
 }
 
-func newServer(ctx context.Context, st store, manager backend, sshTarget string, logger *log.Logger) (*server, error) {
+func newServer(ctx context.Context, st store, manager backend, cfg Config, logger *log.Logger) (*server, error) {
 	templates, err := template.ParseFS(assets, "templates/index.html")
 	if err != nil {
 		return nil, err
@@ -157,9 +244,19 @@ func newServer(ctx context.Context, st store, manager backend, sshTarget string,
 	if err != nil {
 		return nil, err
 	}
+	hosts := make(map[string]bool)
+	for _, address := range cfg.Listen {
+		if name, _, err := net.SplitHostPort(address); err == nil {
+			hosts[strings.ToLower(strings.Trim(name, "[]"))] = true
+		}
+	}
+	if u, err := url.Parse(cfg.PublicURL); err == nil && u.Hostname() != "" {
+		hosts[strings.ToLower(u.Hostname())] = true
+	}
 	return &server{
-		store: st, host: manager, sshTarget: sshTarget, ctx: ctx, logger: logger,
+		Config: cfg, store: st, host: manager, ctx: ctx, logger: logger, hosts: hosts,
 		templates: templates, sessions: make(map[string]session), dummyHash: hash,
+		restartSSHD: restartSSHD,
 	}, nil
 }
 
@@ -202,12 +299,23 @@ func (s *server) router() http.Handler {
 	mux.HandleFunc("POST /devices/assign", s.post(true, s.assignDevice))
 	mux.HandleFunc("POST /avds/create", s.post(true, s.createAVD))
 	mux.HandleFunc("POST /avds/state", s.post(true, s.setAVDState))
+	mux.HandleFunc("POST /account/install", s.post(false, s.issueOwnInstall))
+	mux.HandleFunc("POST /users/install", s.post(true, s.issueUserInstall))
+	mux.HandleFunc("POST /laptops/revoke", s.post(false, s.revokeLaptop))
+	mux.HandleFunc("GET /install.sh", s.installScript)
+	mux.HandleFunc("GET /download/remote-android", s.download)
+	mux.HandleFunc("GET /download/remote-android.sha256", s.download)
+	mux.HandleFunc("POST /api/join", s.apiJoin)
+	mux.HandleFunc("GET /api/devices", s.apiDevices)
+	mux.HandleFunc("POST /api/leave", s.apiLeave)
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	devTools := os.Getenv("DROIDPIER_DEV_TOOLS") == "1"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		// same-origin keeps the Origin header on form posts; no-referrer sends
+		// "Origin: null", which fails cross-origin checks on plain-HTTP tailnet hosts.
+		w.Header().Set("Referrer-Policy", "same-origin")
 		nonce := ""
 		policy := "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src https://www.react-grab.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		if !devTools {
@@ -220,8 +328,9 @@ func (s *server) router() http.Handler {
 		if err != nil {
 			target = strings.Trim(r.Host, "[]")
 		}
-		if !isLoopback(target) {
-			http.Error(w, "루프백 호스트 이름이 필요합니다.", http.StatusForbidden)
+		// Rejecting unknown Host names defends against DNS rebinding.
+		if !isLoopback(target) && !s.hosts[strings.ToLower(target)] {
+			http.Error(w, "허용되지 않은 호스트 이름입니다. 콘솔의 루프백 또는 설정된 공개 주소로 접속하세요.", http.StatusForbidden)
 			return
 		}
 		protected.ServeHTTP(w, r)

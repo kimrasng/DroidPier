@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"droidpier/internal/profile"
 )
 
 var sshOptions = []string{
@@ -35,17 +37,45 @@ var sshOptions = []string{
 }
 
 type sshClient struct {
-	path   string
-	target string
+	path    string
+	target  string
+	options []string
 }
 
-func openSSH(ctx context.Context, target string) (sshClient, error) {
+// profileOptions pins a web-linked profile to its dedicated key, port and
+// known_hosts file, independent of the user's ~/.ssh/config.
+func profileOptions(p profile.Profile) []string {
+	if p.Identity == "" {
+		return nil
+	}
+	// OpenSSH expands % tokens in these paths and splits unquoted known_hosts values.
+	quote := func(path string) string { return `"` + strings.ReplaceAll(path, "%", "%%") + `"` }
+	options := []string{
+		"-F", "none",
+		"-o", "IdentityFile=" + quote(p.Identity),
+		"-o", "IdentitiesOnly=yes",
+		"-o", "IdentityAgent=none",
+		"-o", "UserKnownHostsFile=" + quote(p.KnownHosts),
+		"-o", "GlobalKnownHostsFile=none",
+		"-o", "CheckHostIP=no",
+		"-o", "UpdateHostKeys=no",
+		"-o", "PasswordAuthentication=no",
+		"-o", "KbdInteractiveAuthentication=no",
+	}
+	if p.SSHPort != 0 {
+		options = append(options, "-p", strconv.Itoa(p.SSHPort))
+	}
+	return options
+}
+
+func openSSH(ctx context.Context, p profile.Profile) (sshClient, error) {
 	path, err := exec.LookPath("ssh")
 	if err != nil {
 		return sshClient{}, fmt.Errorf("OpenSSH client not found; install the native ssh command")
 	}
-	client := sshClient{path: path, target: target}
-	args := append(slices.Clone(sshOptions), "-G", "--", target)
+	target := p.SSH
+	client := sshClient{path: path, target: target, options: append(slices.Clone(sshOptions), profileOptions(p)...)}
+	args := append(slices.Clone(client.options), "-G", "--", target)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
@@ -76,9 +106,13 @@ type tunnel struct {
 	err    error // Published by closing done.
 }
 
-func (s sshClient) openTunnel(ctx context.Context, remoteHost string, remotePort int) (*tunnel, error) {
-	for range 3 {
-		forward, err := s.startTunnel(remoteHost, remotePort)
+func (s sshClient) openTunnel(ctx context.Context, remoteHost string, remotePort, localPort int) (*tunnel, error) {
+	for attempt := range 3 {
+		preferred := 0
+		if attempt == 0 {
+			preferred = localPort
+		}
+		forward, err := s.startTunnel(remoteHost, remotePort, preferred)
 		if err != nil {
 			return nil, err
 		}
@@ -103,8 +137,11 @@ func (s sshClient) openTunnel(ctx context.Context, remoteHost string, remotePort
 	return nil, fmt.Errorf("could not bind a local SSH port after three attempts")
 }
 
-func (s sshClient) startTunnel(remoteHost string, remotePort int) (*tunnel, error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+func (s sshClient) startTunnel(remoteHost string, remotePort, localPort int) (*tunnel, error) {
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)))
+	if err != nil && localPort != 0 {
+		listener, err = net.Listen("tcp4", "127.0.0.1:0")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("choose a loopback port: %w", err)
 	}
@@ -114,7 +151,7 @@ func (s sshClient) startTunnel(remoteHost string, remotePort int) (*tunnel, erro
 	}
 
 	destination := net.JoinHostPort(remoteHost, strconv.Itoa(remotePort))
-	args := append(slices.Clone(sshOptions), "-o", "LogLevel=DEBUG1", "-L", serial+":"+destination, "--", s.target)
+	args := append(slices.Clone(s.options), "-o", "LogLevel=DEBUG1", "-L", serial+":"+destination, "--", s.target)
 	cmd := exec.Command(s.path, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = 2 * time.Second

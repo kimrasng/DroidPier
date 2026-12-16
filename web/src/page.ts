@@ -20,6 +20,20 @@ export type Device = {
   CanControl: boolean
 }
 
+export type Install = {
+  Username: string
+  Command: string
+  Expires: string
+}
+
+export type Laptop = {
+  ID: string
+  Owner: string
+  Name: string
+  Created: string
+  LastSeen: string
+}
+
 export type DashboardPage = {
   Viewer: Account
   CSRF: string
@@ -29,4 +43,8 @@ export type DashboardPage = {
   Users: Account[] | null
   Devices: Device[] | null
   JobBusy: boolean
+  Install: Install | null
+  InstallHelp: string
+  Laptops: Laptop[] | null
+  Forwarding: boolean
 }
