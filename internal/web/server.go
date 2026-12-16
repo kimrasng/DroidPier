@@ -202,15 +202,19 @@ func (s *server) router() http.Handler {
 	mux.HandleFunc("POST /avds/create", s.post(true, s.createAVD))
 	mux.HandleFunc("POST /avds/state", s.post(true, s.setAVDState))
 	protected := http.NewCrossOriginProtection().Handler(mux)
-	policy := "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-	if os.Getenv("DROIDPIER_DEV_TOOLS") == "1" {
-		policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src https://www.react-grab.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-	}
+	devTools := os.Getenv("DROIDPIER_DEV_TOOLS") == "1"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		nonce := ""
+		policy := "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src https://www.react-grab.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		if !devTools {
+			nonce = rand.Text()
+			policy = "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-" + nonce + "'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		}
 		w.Header().Set("Content-Security-Policy", policy)
+		w = &nonceWriter{ResponseWriter: w, nonce: nonce}
 		target, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			target = strings.Trim(r.Host, "[]")
@@ -223,6 +227,12 @@ func (s *server) router() http.Handler {
 	})
 }
 
+// nonceWriter carries the per-response style nonce to render.
+type nonceWriter struct {
+	http.ResponseWriter
+	nonce string
+}
+
 func (s *server) render(w http.ResponseWriter, status int, screen string, view any) {
 	data, err := json.Marshal(view)
 	if err != nil {
@@ -230,7 +240,11 @@ func (s *server) render(w http.ResponseWriter, status int, screen string, view a
 		http.Error(w, "화면을 표시하지 못했습니다.", http.StatusInternalServerError)
 		return
 	}
-	page := struct{ Screen, View string }{screen, string(data)}
+	nonce := ""
+	if nw, ok := w.(*nonceWriter); ok {
+		nonce = nw.nonce
+	}
+	page := struct{ Screen, View, Nonce string }{screen, string(data), nonce}
 	var buf bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&buf, "index.html", page); err != nil {
 		s.logger.Printf("템플릿 오류: %v", err)

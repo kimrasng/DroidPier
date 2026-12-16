@@ -1,29 +1,31 @@
-import { useId, useState } from "react"
-import { Monitor, Play, Smartphone, Square, Terminal } from "lucide-react"
+import { useId, useState, type ReactNode } from "react"
+import { Monitor, Pencil, Play, Plus, Smartphone, Square } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Details, FormCard, InputField, PostForm } from "@/components/shared"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ConfirmSubmit, CopyLine, Disclosure, EmptyState, InputField, PostForm, SubmitButton } from "@/components/shared"
 import type { Account, Device } from "@/page"
 
 const unassigned = "__unassigned__"
 
-function OwnerSelect({ id, name, users, defaultValue, allowEmpty, placeholder, describedBy }: {
+function OwnerSelect({ id, name, users, value, onChange, placeholder, describedBy, allowEmpty }: {
   id: string
   name: string
   users: Account[]
-  defaultValue: string
-  allowEmpty: boolean
+  value: string
+  onChange: (value: string) => void
   placeholder?: string
   describedBy?: string
+  allowEmpty: boolean
 }) {
-  const [value, setValue] = useState(defaultValue || (allowEmpty ? unassigned : ""))
   return (
     <>
       <input type="hidden" name={name} value={value === unassigned ? "" : value} />
-      <Select value={value} onValueChange={setValue}>
+      <Select value={value} onValueChange={onChange}>
         <SelectTrigger id={id} className="w-full min-w-0" aria-describedby={describedBy}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
@@ -41,129 +43,224 @@ function OwnerSelect({ id, name, users, defaultValue, allowEmpty, placeholder, d
   )
 }
 
+const commandLabels: Record<Device["Kind"], string[]> = {
+  avd: ["1. 프로필 등록 (처음 한 번)", "2. 연결"],
+  phone: ["1. 프로필 등록 (처음 한 번)", "2. 페어링하며 연결 (처음 한 번)", "3. 이후 연결"],
+}
+
+function isRunning(status: string) {
+  return status.includes("실행 중") || status.includes("시작 중")
+}
+
+function AssignForm({ device, users, csrf }: { device: Device; users: Account[]; csrf: string }) {
+  const id = useId()
+  const initial = device.Owner || unassigned
+  const [value, setValue] = useState(initial)
+  return (
+    <PostForm action="/devices/assign" csrf={csrf} hidden={{ kind: device.Kind, name: device.Name }} className="grid gap-2">
+      <Label htmlFor={id}>할당 사용자</Label>
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <OwnerSelect
+            id={id}
+            name="owner"
+            allowEmpty
+            value={value}
+            onChange={setValue}
+            users={users.filter((user) => !user.Disabled || user.Username === device.Owner)}
+          />
+        </div>
+        <SubmitButton variant="outline" disabled={value === initial}>저장</SubmitButton>
+      </div>
+    </PostForm>
+  )
+}
+
 export function DeviceCard({ device, users, csrf, admin }: {
   device: Device
   users: Account[]
   csrf: string
   admin: boolean
 }) {
-  const ownerId = useId()
   const isAVD = device.Kind === "avd"
   const Icon = isAVD ? Monitor : Smartphone
   const failed = device.Status.includes("실패")
+  const running = isRunning(device.Status)
+  const stopId = useId()
+  const startId = useId()
+  const rows: [string, ReactNode][] = [
+    ["사용자", device.Owner || <span className="text-muted-foreground">미할당</span>],
+    ["포트", device.Port ? <span className="tabular-nums">{device.Port}</span> : "—"],
+  ]
+  if (device.IP) rows.push(["IP 주소", device.IP])
+  if (device.API) rows.push(["Android API", <span key="api" className="tabular-nums">{device.API}</span>])
   return (
     <Card className="min-w-0 gap-4">
       <CardHeader className="grid-cols-[minmax(0,1fr)_auto] gap-x-2">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
+          <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted">
             <Icon className="size-5" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <CardDescription className="mb-1 text-xs">{isAVD ? "가상 기기 · AVD" : "실제 기기"}</CardDescription>
-            <CardTitle><h3 className="break-all text-base">{device.Name}</h3></CardTitle>
+            <CardTitle><h2 className="break-all text-base">{device.Name}</h2></CardTitle>
+            <CardDescription className="mt-0.5">{isAVD ? "가상 기기 (AVD)" : "실제 기기"}</CardDescription>
           </div>
         </div>
-        <Badge variant={failed ? "destructive" : "outline"} className="max-w-32 whitespace-normal sm:max-w-none">
+        <Badge variant={failed ? "destructive" : running ? "default" : "outline"} className="whitespace-normal">
           {device.Status}
         </Badge>
       </CardHeader>
       <CardContent className="grid gap-4">
-        <dl className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/40 px-3 py-3 text-sm sm:px-4">
-          <div><dt className="text-xs text-muted-foreground">할당 사용자</dt><dd className="mt-0.5 break-all font-medium">{device.Owner || "미할당"}</dd></div>
-          <div><dt className="text-xs text-muted-foreground">연결 포트</dt><dd className="mt-0.5 font-medium tabular-nums">{device.Port || "—"}</dd></div>
-          {!!device.API && <div><dt className="text-xs text-muted-foreground">Android API</dt><dd className="mt-0.5 font-medium tabular-nums">{device.API}</dd></div>}
-          {device.IP && <div><dt className="text-xs text-muted-foreground">IP 주소</dt><dd className="mt-0.5 break-all font-medium">{device.IP}</dd></div>}
-        </dl>
-        {device.Detail && <p className="break-words text-sm text-muted-foreground">{device.Detail}</p>}
-        {device.Commands?.length ? (
-          <div className="min-w-0 rounded-lg border bg-muted p-3">
-            <p className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Terminal className="size-4" aria-hidden="true" /> 연결 명령어
-            </p>
-            {device.Commands.map((command) => (
-              <code key={command} className="block py-0.5 font-mono text-xs leading-relaxed wrap-anywhere">{command}</code>
-            ))}
-          </div>
-        ) : null}
-        {device.CanAssign && (
-          <PostForm action="/devices/assign" csrf={csrf} hidden={{ kind: device.Kind, name: device.Name }} className="grid gap-2">
-            <Label htmlFor={ownerId}>사용자 할당</Label>
-            <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <OwnerSelect
-                  id={ownerId}
-                  name="owner"
-                  defaultValue={device.Owner}
-                  allowEmpty
-                  users={users.filter((user) => !user.Disabled || user.Username === device.Owner)}
-                />
-              </div>
-              <Button type="submit" variant="outline">변경</Button>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+          {rows.map(([term, detail]) => (
+            <div key={term} className="col-span-2 grid grid-cols-subgrid">
+              <dt className="text-muted-foreground">{term}</dt>
+              <dd className="min-w-0 break-all font-medium">{detail}</dd>
             </div>
-          </PostForm>
+          ))}
+        </dl>
+        {device.Detail && <p className="text-sm text-muted-foreground">{device.Detail}</p>}
+        {device.Commands?.length ? (
+          <Disclosure title="연결 방법" defaultOpen={!admin}>
+            <p className="text-xs text-muted-foreground">개발 PC의 터미널에서 순서대로 실행하세요.</p>
+            {device.Commands.map((command, index) => (
+              <CopyLine key={command} label={commandLabels[device.Kind][index]} text={command} />
+            ))}
+          </Disclosure>
+        ) : (
+          admin && <p className="text-sm text-muted-foreground">사용자에게 할당하면 연결 방법이 표시됩니다.</p>
         )}
-        {device.CanControl && isAVD && (
-          <div className="flex gap-2">
-            <PostForm action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "start" }}>
-              <Button variant="secondary" type="submit"><Play aria-hidden="true" /> 시작</Button>
-            </PostForm>
-            <PostForm action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "stop" }}>
-              <Button variant="outline" type="submit"><Square aria-hidden="true" /> 중지</Button>
-            </PostForm>
-          </div>
-        )}
-        {admin && !isAVD && (
-          <Details title="기기 주소 수정">
-            <PhoneForm csrf={csrf} device={device} />
-          </Details>
-        )}
+        {device.CanAssign && <AssignForm device={device} users={users} csrf={csrf} />}
       </CardContent>
+      {((device.CanControl && isAVD) || (admin && !isAVD)) && (
+        <CardFooter className="flex flex-wrap gap-2">
+          {device.CanControl && isAVD && (
+            <>
+              <PostForm id={startId} action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "start" }}>
+                <SubmitButton variant="secondary" size="sm" disabled={running}><Play aria-hidden="true" /> 시작</SubmitButton>
+              </PostForm>
+              <PostForm id={stopId} action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "stop" }}>
+                <ConfirmSubmit
+                  formId={stopId}
+                  title={`${device.Name}을(를) 중지할까요?`}
+                  description="실행 중인 앱과 연결이 종료됩니다. AVD의 데이터는 유지됩니다."
+                  confirmLabel="중지"
+                  trigger={<Button type="button" variant="outline" size="sm" disabled={!running}><Square aria-hidden="true" /> 중지</Button>}
+                />
+              </PostForm>
+            </>
+          )}
+          {admin && !isAVD && <EditPhoneDialog device={device} csrf={csrf} />}
+        </CardFooter>
+      )}
     </Card>
   )
 }
 
-function PhoneForm({ csrf, device }: { csrf: string; device?: Device }) {
-  const hidden: Record<string, string> = device ? { mode: "update", name: device.Name } : { mode: "create" }
+function PhoneFields({ device }: { device?: Device }) {
   return (
-    <PostForm action="/devices/phone" csrf={csrf} hidden={hidden} className="grid gap-4">
-      {!device && <InputField name="name" label="기기 이름" required />}
-      <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
-        <InputField name="ip" label="IP 주소" defaultValue={device?.IP} spellCheck={false} required />
+    <>
+      {!device && <InputField name="name" label="기기 이름" placeholder="예: pixel-8" autoComplete="off" required />}
+      <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8rem]">
+        <InputField name="ip" label="IP 주소" placeholder="192.168.0.10" defaultValue={device?.IP} spellCheck={false} required />
         <InputField name="port" label="연결 포트" type="number" min={1} max={65535} defaultValue={device?.Port} required />
       </div>
-      <Button type="submit" className="justify-self-start">{device ? "주소 저장" : "기기 등록"}</Button>
-    </PostForm>
+      <p className="-mt-2 text-xs text-muted-foreground">휴대폰의 무선 디버깅 화면에 표시된 IP 주소와 포트입니다. 페어링 포트가 아닙니다.</p>
+    </>
   )
 }
 
-export function AddDevices({ csrf, users, busy }: { csrf: string; users: Account[]; busy: boolean }) {
+function EditPhoneDialog({ device, csrf }: { device: Device; csrf: string }) {
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-2">
-      <FormCard title="실제 기기 등록" description="무선 디버깅 화면의 주소와 연결 포트를 입력하세요.">
-        <PhoneForm csrf={csrf} />
-      </FormCard>
-      <FormCard title="AVD 생성" description="이미지 API 레벨과 기기를 받을 사용자를 선택합니다.">
-        <PostForm action="/avds/create" csrf={csrf} className="grid gap-4">
-          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
-            <InputField name="name" label="AVD 이름" required />
-            <InputField name="api" label="Android API" type="number" min={21} max={100} defaultValue={35} required />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="avd-owner">할당 사용자</Label>
-            <OwnerSelect
-              id="avd-owner"
-              name="owner"
-              defaultValue=""
-              allowEmpty={false}
-              placeholder="사용자 선택"
-              describedBy="avd-owner-hint"
-              users={users.filter((user) => !user.Disabled && user.HasKey)}
-            />
-            <p id="avd-owner-hint" className="text-xs text-muted-foreground">공개 키가 등록된 활성 사용자만 선택할 수 있습니다.</p>
-          </div>
-          <Button type="submit" disabled={busy} className="justify-self-start">AVD 생성</Button>
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="sm"><Pencil aria-hidden="true" /> 주소 수정</Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{device.Name} 주소 수정</DialogTitle>
+          <DialogDescription>무선 디버깅 포트는 기기를 다시 켜면 바뀔 수 있습니다.</DialogDescription>
+        </DialogHeader>
+        <PostForm action="/devices/phone" csrf={csrf} hidden={{ mode: "update", name: device.Name }} className="grid gap-4">
+          <PhoneFields device={device} />
+          <SubmitButton className="justify-self-end">저장</SubmitButton>
         </PostForm>
-      </FormCard>
-    </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function AddDeviceDialog({ csrf, users, busy, avdUnavailable }: {
+  csrf: string
+  users: Account[]
+  busy: boolean
+  avdUnavailable: boolean
+}) {
+  const [owner, setOwner] = useState("")
+  const candidates = users.filter((user) => !user.Disabled && user.HasKey)
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button><Plus aria-hidden="true" /> 기기 추가</Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>기기 추가</DialogTitle>
+          <DialogDescription>실제 기기를 등록하거나 새 가상 기기를 만듭니다.</DialogDescription>
+        </DialogHeader>
+        <Tabs defaultValue="phone" className="gap-4">
+          <TabsList className="w-full">
+            <TabsTrigger value="phone">실제 기기</TabsTrigger>
+            <TabsTrigger value="avd" disabled={avdUnavailable}>가상 기기 (AVD)</TabsTrigger>
+          </TabsList>
+          <TabsContent value="phone">
+            <PostForm action="/devices/phone" csrf={csrf} hidden={{ mode: "create" }} className="grid gap-4">
+              <PhoneFields />
+              <SubmitButton className="justify-self-end">기기 등록</SubmitButton>
+            </PostForm>
+          </TabsContent>
+          <TabsContent value="avd">
+            <PostForm action="/avds/create" csrf={csrf} className="grid gap-4">
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8rem]">
+                <InputField name="name" label="AVD 이름" placeholder="예: dev35" autoComplete="off" required />
+                <InputField name="api" label="Android API" type="number" min={21} max={100} defaultValue={35} required />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="avd-owner">사용할 사람</Label>
+                <OwnerSelect
+                  id="avd-owner"
+                  name="owner"
+                  allowEmpty={false}
+                  value={owner}
+                  onChange={setOwner}
+                  placeholder={candidates.length ? "사용자 선택" : "선택할 수 있는 사용자가 없습니다"}
+                  describedBy="avd-owner-hint"
+                  users={candidates}
+                />
+                <p id="avd-owner-hint" className="text-xs text-muted-foreground">
+                  ADB 공개 키를 등록한 활성 사용자만 선택할 수 있습니다. 처음 만들 때 SDK를 내려받느라 몇 분 걸릴 수 있습니다.
+                </p>
+              </div>
+              <SubmitButton disabled={busy || !owner} className="justify-self-end">AVD 만들기</SubmitButton>
+            </PostForm>
+          </TabsContent>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function DevicesEmpty({ admin, action }: { admin: boolean; action: ReactNode }) {
+  return (
+    <EmptyState icon={<Smartphone className="size-5" aria-hidden="true" />} title="표시할 기기가 없습니다">
+      {admin ? (
+        <>
+          <p>실제 기기를 등록하거나 AVD를 만들어 사용자에게 할당하세요.</p>
+          {action}
+        </>
+      ) : (
+        <p>기기를 할당받으려면 관리자에게 요청하세요.</p>
+      )}
+    </EmptyState>
   )
 }

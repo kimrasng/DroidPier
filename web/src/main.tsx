@@ -10,6 +10,9 @@ if (import.meta.env.VITE_REACT_GRAB) {
 
 const container = document.getElementById("app")
 if (container?.dataset.view) {
+  if (container.dataset.nonce) {
+    ;(globalThis as { __webpack_nonce__?: string }).__webpack_nonce__ = container.dataset.nonce
+  }
   const view = JSON.parse(container.dataset.view)
   const root = createRoot(container)
   if (container.dataset.screen === "login") {

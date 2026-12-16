@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react"
-import { Cable, LogOut, MonitorSmartphone, Plus, RefreshCw, ShieldCheck, Smartphone, UserCircle, Users } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Cable, KeyRound, LogOut, RefreshCw, Smartphone, Users, type LucideIcon } from "lucide-react"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import {
   Sidebar,
@@ -8,7 +10,6 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -19,54 +20,53 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
-import { ManageUsers, MyAccount } from "@/components/accounts"
-import { AddDevices, DeviceCard } from "@/components/devices"
-import { Message, PostForm } from "@/components/shared"
+import { AddUserDialog, MyAccount, UsersTable } from "@/components/accounts"
+import { AddDeviceDialog, DeviceCard, DevicesEmpty } from "@/components/devices"
+import { Message, PageHeader, PostForm } from "@/components/shared"
 import type { Account, DashboardPage } from "@/page"
 
-function DashboardSection({ id, title, description, children, action }: {
-  id: string
-  title: string
-  description: string
-  children: ReactNode
-  action?: ReactNode
-}) {
-  return (
-    <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-6">
-      <div className="mb-4 flex items-end justify-between gap-3">
-        <div>
-          <h2 id={`${id}-title`} className="text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-        </div>
-        {action}
-      </div>
-      {children}
-    </section>
-  )
+type View = "devices" | "users" | "account"
+
+const storageKey = "droidpier:view"
+
+function isView(value: string, admin: boolean): value is View {
+  return value === "devices" || value === "account" || (admin && value === "users")
 }
 
-function useHash() {
-  const [hash, setHash] = useState(window.location.hash || "#devices")
+function useView(admin: boolean) {
+  const read = (): View => {
+    const hash = window.location.hash.slice(1)
+    if (isView(hash, admin)) return hash
+    const saved = window.sessionStorage.getItem(storageKey) ?? ""
+    return isView(saved, admin) ? saved : "devices"
+  }
+  const [view, setView] = useState<View>(read)
   useEffect(() => {
-    const update = () => setHash(window.location.hash || "#devices")
+    if (window.location.pathname !== "/" || !window.location.hash) {
+      window.history.replaceState(null, "", `/#${view}`)
+    }
+    const update = () => {
+      setView(read())
+      window.scrollTo(0, 0)
+    }
     window.addEventListener("hashchange", update)
     return () => window.removeEventListener("hashchange", update)
   }, [])
-  return hash
+  useEffect(() => {
+    window.sessionStorage.setItem(storageKey, view)
+  }, [view])
+  return view
 }
 
-function AppSidebar({ viewer, csrf }: { viewer: Account; csrf: string }) {
-  const hash = useHash()
+const labels: Record<View, string> = { devices: "기기", users: "사용자", account: "내 계정" }
+
+function AppSidebar({ viewer, view, csrf }: { viewer: Account; view: View; csrf: string }) {
   const { setOpenMobile } = useSidebar()
-  const items = [
-    { href: "#devices", label: "기기 목록", icon: Smartphone, admin: false },
-    { href: "#add-device", label: "기기 추가", icon: Plus, admin: true },
-    { href: "#users", label: "사용자 관리", icon: Users, admin: true },
-    { href: "#account", label: "내 계정", icon: UserCircle, admin: false },
-  ].filter((item) => viewer.Admin || !item.admin)
+  const items: { id: View; icon: LucideIcon; admin: boolean }[] = [
+    { id: "devices", icon: Smartphone, admin: false },
+    { id: "users", icon: Users, admin: true },
+    { id: "account", icon: KeyRound, admin: false },
+  ]
   return (
     <Sidebar>
       <SidebarHeader>
@@ -85,15 +85,17 @@ function AppSidebar({ viewer, csrf }: { viewer: Account; csrf: string }) {
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>워크스페이스</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu aria-label="대시보드 메뉴">
-              {items.map((item) => (
-                <SidebarMenuItem key={item.href}>
-                  <SidebarMenuButton asChild isActive={hash === item.href}>
-                    <a href={item.href} onClick={() => setOpenMobile(false)}>
+            <SidebarMenu aria-label="메뉴">
+              {items.filter((item) => viewer.Admin || !item.admin).map((item) => (
+                <SidebarMenuItem key={item.id}>
+                  <SidebarMenuButton asChild isActive={view === item.id}>
+                    <a href={`#${item.id}`} aria-current={view === item.id ? "page" : undefined} onClick={() => setOpenMobile(false)}>
                       <item.icon aria-hidden="true" />
-                      <span>{item.label}</span>
+                      <span>{labels[item.id]}</span>
+                      {item.id === "account" && !viewer.HasKey && (
+                        <span className="ml-auto size-2 rounded-full bg-destructive" role="img" aria-label="공개 키 미등록" />
+                      )}
                     </a>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -124,84 +126,109 @@ function AppSidebar({ viewer, csrf }: { viewer: Account; csrf: string }) {
   )
 }
 
-export function Dashboard({ page }: { page: DashboardPage }) {
+function Notices({ page, view, loadedView }: { page: DashboardPage; view: View; loadedView: View }) {
+  const fresh = view === loadedView
+  return (
+    <>
+      {fresh && page.Notice && <Message kind="success">{page.Notice}</Message>}
+      {fresh && page.Error && <Message kind="error">{page.Error}</Message>}
+      {view === "devices" && page.HostError && <Message kind="info" title="AVD를 사용할 수 없습니다">{page.HostError}</Message>}
+      {view === "devices" && page.JobBusy && (
+        <Message kind="info" title="AVD를 만드는 중입니다">SDK를 내려받느라 몇 분 걸릴 수 있습니다. 새로고침하면 진행 상황을 확인할 수 있습니다.</Message>
+      )}
+      {view === "devices" && !page.Viewer.HasKey && (
+        <Message
+          kind="info"
+          title="ADB 공개 키를 등록하세요"
+          action={<Button asChild size="sm" variant="outline"><a href="#account">내 계정에서 등록</a></Button>}
+        >
+          가상 기기(AVD)에 연결하려면 공개 키가 필요합니다.
+        </Message>
+      )}
+    </>
+  )
+}
+
+function DevicesView({ page, loadedView }: { page: DashboardPage; loadedView: View }) {
   const viewer = page.Viewer
   const devices = page.Devices ?? []
   const users = page.Users ?? []
+  const add = (
+    <AddDeviceDialog csrf={page.CSRF} users={users} busy={page.JobBusy} avdUnavailable={!!page.HostError} />
+  )
+  return (
+    <>
+      <PageHeader
+        title="기기"
+        description={viewer.Admin ? "등록된 기기와 연결 상태를 확인하고 사용자에게 할당합니다." : "내게 할당된 기기와 연결 방법입니다."}
+        action={viewer.Admin ? add : undefined}
+      />
+      <Notices page={page} view="devices" loadedView={loadedView} />
+      {devices.length > 0 ? (
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          {devices.map((device) => (
+            <DeviceCard key={`${device.Kind}:${device.Name}`} device={device} users={users} csrf={page.CSRF} admin={viewer.Admin} />
+          ))}
+        </div>
+      ) : (
+        <DevicesEmpty admin={viewer.Admin} action={add} />
+      )}
+      {viewer.Admin && devices.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          웹에서 할당해도 SSH·ADB 접근 권한은 바뀌지 않습니다. 화면에 표시되는 기기만 달라집니다.
+        </p>
+      )}
+    </>
+  )
+}
+
+export function Dashboard({ page }: { page: DashboardPage }) {
+  const viewer = page.Viewer
+  const view = useView(viewer.Admin)
+  const [loadedView] = useState(view)
+  const members = (page.Users ?? []).filter((user) => user.Username !== viewer.Username)
+  useEffect(() => {
+    document.title = `${labels[view]} · DroidPier`
+  }, [view])
   return (
     <SidebarProvider>
       <a href="#main" className="sr-only rounded-md bg-background px-4 py-2 focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50">
         본문으로 이동
       </a>
-      <AppSidebar viewer={viewer} csrf={page.CSRF} />
+      <AppSidebar viewer={viewer} view={view} csrf={page.CSRF} />
       <SidebarInset className="min-w-0">
         <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b bg-background px-4">
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
-          <h1 className="text-base font-semibold">기기 대시보드</h1>
-          <Button asChild variant="outline" size="sm" className="ml-auto">
+          <span className="text-sm text-muted-foreground">{labels[view]}</span>
+          <Button asChild variant="ghost" size="sm" className="ml-auto">
             <a href="/"><RefreshCw aria-hidden="true" /> 새로고침</a>
           </Button>
         </header>
-        <main id="main" className="mx-auto grid w-full max-w-6xl gap-9 p-4 md:p-6">
-          <div className="grid gap-4">
-            <p className="text-sm text-muted-foreground">
-              {viewer.Admin ? "기기가 누구에게 할당됐는지 확인하고 사용자를 관리합니다." : "내게 할당된 기기와 연결 방법을 확인합니다."}
-            </p>
-            {page.Notice && <Message kind="success">{page.Notice}</Message>}
-            {page.Error && <Message kind="error">{page.Error}</Message>}
-            {page.HostError && <Message kind="info" title="호스트 상태 확인 필요">{page.HostError}</Message>}
-            {page.JobBusy && <Message kind="info" title="AVD 작업 진행 중">SDK 다운로드에 시간이 걸릴 수 있습니다. 새로고침하여 상태를 확인하세요.</Message>}
-          </div>
-          <DashboardSection
-            id="devices"
-            title="기기 목록"
-            description="기기 상태, 할당 사용자, 연결 정보를 확인합니다."
-            action={<Badge variant="secondary" className="px-3 py-1 tabular-nums">{devices.length}대</Badge>}
-          >
-            {devices.length > 0 ? (
-              <div className="grid items-start gap-4 lg:grid-cols-2">
-                {devices.map((device) => <DeviceCard key={`${device.Kind}:${device.Name}`} device={device} users={users} csrf={page.CSRF} admin={viewer.Admin} />)}
-              </div>
-            ) : (
-              <Card className="border-dashed shadow-none">
-                <CardContent className="grid justify-items-center gap-2 py-5 text-center">
-                  <span className="grid size-12 place-items-center rounded-xl bg-muted text-foreground">
-                    <MonitorSmartphone className="size-6" aria-hidden="true" />
-                  </span>
-                  <h3 className="mt-1 font-semibold">표시할 기기가 없습니다</h3>
-                  <p className="text-sm text-muted-foreground">
-                    {viewer.Admin ? "기기를 등록하거나 새 AVD를 생성하세요." : "기기 할당이 필요하면 관리자에게 문의하세요."}
-                  </p>
-                </CardContent>
-              </Card>
-            )}
-            <p className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-              <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
-              웹 할당은 대시보드에 표시되는 기기를 바꿉니다. SSH 및 ADB 접근 권한은 별도로 관리합니다.
-            </p>
-          </DashboardSection>
-          {viewer.Admin && (
-            <DashboardSection id="add-device" title="기기 추가" description="실제 기기를 등록하거나 가상 기기를 준비합니다.">
-              <AddDevices csrf={page.CSRF} users={users} busy={page.JobBusy} />
-            </DashboardSection>
+        <main id="main" className="mx-auto grid w-full max-w-5xl gap-6 p-4 md:p-6">
+          {view === "devices" && <DevicesView page={page} loadedView={loadedView} />}
+          {view === "users" && (
+            <>
+              <PageHeader
+                title="사용자"
+                description="멤버 계정과 ADB 공개 키를 관리합니다."
+                action={<AddUserDialog csrf={page.CSRF} />}
+              />
+              <Notices page={page} view="users" loadedView={loadedView} />
+              <UsersTable users={members} csrf={page.CSRF} action={<AddUserDialog csrf={page.CSRF} />} />
+            </>
           )}
-          {viewer.Admin && (
-            <DashboardSection id="users" title="사용자 관리" description="멤버 계정, 비밀번호와 ADB 공개 키를 관리합니다.">
-              <ManageUsers users={users.filter((user) => user.Username !== viewer.Username)} csrf={page.CSRF} />
-            </DashboardSection>
+          {view === "account" && (
+            <>
+              <PageHeader title="내 계정" description={`${viewer.DisplayName} · @${viewer.Username}`} />
+              <Notices page={page} view="account" loadedView={loadedView} />
+              <MyAccount user={viewer} csrf={page.CSRF} />
+            </>
           )}
-          <DashboardSection id="account" title="내 계정" description={`${viewer.DisplayName} · @${viewer.Username}`}>
-            <MyAccount user={viewer} csrf={page.CSRF} />
-          </DashboardSection>
-          <footer className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
-            <Separator className="mb-2" />
-            <span>DroidPier · Android 워크스페이스</span>
-            <span>
-              <a className="hover:underline" href="/static/shadcn-LICENSE.txt">shadcn/ui</a>
-              {" · "}
-              <a className="hover:underline" href="/static/licenses.md">오픈소스 라이선스</a>
-            </span>
+          <footer className="flex flex-wrap items-center justify-end gap-x-3 pt-6 text-xs text-muted-foreground">
+            <a className="hover:underline" href="/static/shadcn-LICENSE.txt">shadcn/ui</a>
+            <a className="hover:underline" href="/static/inter-OFL.txt">Inter</a>
+            <a className="hover:underline" href="/static/licenses.md">오픈소스 라이선스</a>
           </footer>
         </main>
       </SidebarInset>
