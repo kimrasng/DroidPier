@@ -1,11 +1,12 @@
 import { useId, useState, type ReactNode } from "react"
-import { Monitor, Pencil, Play, Plus, Smartphone, Square } from "lucide-react"
+import { Monitor, Pencil, Play, Plus, Smartphone, Square, Terminal } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ConfirmSubmit, CopyLine, Disclosure, EmptyState, InputField, PostForm, SubmitButton } from "@/components/shared"
 import type { Account, Device } from "@/page"
@@ -52,13 +53,13 @@ function isRunning(status: string) {
   return status.includes("실행 중") || status.includes("시작 중")
 }
 
-function AssignForm({ device, users, csrf }: { device: Device; users: Account[]; csrf: string }) {
+function AssignForm({ device, users, csrf, compact }: { device: Device; users: Account[]; csrf: string; compact?: boolean }) {
   const id = useId()
   const initial = device.Owner || unassigned
   const [value, setValue] = useState(initial)
   return (
     <PostForm action="/devices/assign" csrf={csrf} hidden={{ kind: device.Kind, name: device.Name }} className="grid gap-2">
-      <Label htmlFor={id}>할당 사용자</Label>
+      {compact ? <Label htmlFor={id} className="sr-only">{device.Name} 할당 사용자</Label> : <Label htmlFor={id}>할당 사용자</Label>}
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <OwnerSelect
@@ -76,6 +77,48 @@ function AssignForm({ device, users, csrf }: { device: Device; users: Account[];
   )
 }
 
+function AvdControls({ device, csrf }: { device: Device; csrf: string }) {
+  const running = isRunning(device.Status)
+  const stopId = useId()
+  return (
+    <>
+      <PostForm action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "start" }}>
+        <SubmitButton variant="secondary" size="sm" disabled={running}><Play aria-hidden="true" /> 시작</SubmitButton>
+      </PostForm>
+      <PostForm id={stopId} action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "stop" }}>
+        <ConfirmSubmit
+          formId={stopId}
+          title={`${device.Name}을(를) 중지할까요?`}
+          description="실행 중인 앱과 연결이 종료됩니다. AVD의 데이터는 유지됩니다."
+          confirmLabel="중지"
+          trigger={<Button type="button" variant="outline" size="sm" disabled={!running}><Square aria-hidden="true" /> 중지</Button>}
+        />
+      </PostForm>
+    </>
+  )
+}
+
+function ConnectDialog({ device }: { device: Device }) {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="sm"><Terminal aria-hidden="true" /> 연결 방법</Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{device.Name} 연결 방법</DialogTitle>
+          <DialogDescription>개발 PC의 터미널에서 순서대로 실행하세요.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4">
+          {device.Commands?.map((command, index) => (
+            <CopyLine key={command} label={commandLabels[device.Kind][index]} text={command} />
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function DeviceCard({ device, users, csrf, admin }: {
   device: Device
   users: Account[]
@@ -86,8 +129,6 @@ export function DeviceCard({ device, users, csrf, admin }: {
   const Icon = isAVD ? Monitor : Smartphone
   const failed = device.Status.includes("실패")
   const running = isRunning(device.Status)
-  const stopId = useId()
-  const startId = useId()
   const rows: [string, ReactNode][] = [
     ["사용자", device.Owner || <span className="text-muted-foreground">미할당</span>],
     ["포트", device.Port ? <span className="tabular-nums">{device.Port}</span> : "—"],
@@ -119,7 +160,7 @@ export function DeviceCard({ device, users, csrf, admin }: {
             </div>
           ))}
         </dl>
-        {device.Detail && <p className="text-sm text-muted-foreground">{device.Detail}</p>}
+        {device.Detail && isAVD && <p className="text-sm text-muted-foreground">{device.Detail}</p>}
         {device.Commands?.length ? (
           <Disclosure title="연결 방법" defaultOpen={!admin}>
             <p className="text-xs text-muted-foreground">개발 PC의 터미널에서 순서대로 실행하세요.</p>
@@ -134,26 +175,81 @@ export function DeviceCard({ device, users, csrf, admin }: {
       </CardContent>
       {((device.CanControl && isAVD) || (admin && !isAVD)) && (
         <CardFooter className="flex flex-wrap gap-2">
-          {device.CanControl && isAVD && (
-            <>
-              <PostForm id={startId} action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "start" }}>
-                <SubmitButton variant="secondary" size="sm" disabled={running}><Play aria-hidden="true" /> 시작</SubmitButton>
-              </PostForm>
-              <PostForm id={stopId} action="/avds/state" csrf={csrf} hidden={{ name: device.Name, action: "stop" }}>
-                <ConfirmSubmit
-                  formId={stopId}
-                  title={`${device.Name}을(를) 중지할까요?`}
-                  description="실행 중인 앱과 연결이 종료됩니다. AVD의 데이터는 유지됩니다."
-                  confirmLabel="중지"
-                  trigger={<Button type="button" variant="outline" size="sm" disabled={!running}><Square aria-hidden="true" /> 중지</Button>}
-                />
-              </PostForm>
-            </>
-          )}
+          {device.CanControl && isAVD && <AvdControls device={device} csrf={csrf} />}
           {admin && !isAVD && <EditPhoneDialog device={device} csrf={csrf} />}
         </CardFooter>
       )}
     </Card>
+  )
+}
+
+function connectionInfo(device: Device) {
+  const parts: string[] = []
+  if (device.IP) parts.push(`${device.IP}:${device.Port}`)
+  else if (device.Port) parts.push(`포트 ${device.Port}`)
+  if (device.API) parts.push(`API ${device.API}`)
+  return parts.join(" · ") || "—"
+}
+
+function DeviceRow({ device, users, csrf, admin }: { device: Device; users: Account[]; csrf: string; admin: boolean }) {
+  const isAVD = device.Kind === "avd"
+  const Icon = isAVD ? Monitor : Smartphone
+  const failed = device.Status.includes("실패")
+  const running = isRunning(device.Status)
+  return (
+    <TableRow>
+      <TableCell className="max-w-72 whitespace-normal">
+        <div className="flex items-center gap-3">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">
+            <Icon className="size-4" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <div className="break-all font-medium">{device.Name}</div>
+            <div className="text-xs text-muted-foreground">{isAVD ? "가상 기기 (AVD)" : "실제 기기"}</div>
+          </div>
+        </div>
+        {device.Detail && device.Kind === "avd" && <p className="mt-2 text-xs text-muted-foreground">{device.Detail}</p>}
+      </TableCell>
+      <TableCell>
+        <Badge variant={failed ? "destructive" : running ? "default" : "outline"} className="whitespace-normal">{device.Status}</Badge>
+      </TableCell>
+      <TableCell className="tabular-nums text-muted-foreground">{connectionInfo(device)}</TableCell>
+      {admin && (
+        <TableCell className="min-w-64">
+          {device.CanAssign ? <AssignForm device={device} users={users} csrf={csrf} compact /> : device.Owner || "—"}
+        </TableCell>
+      )}
+      <TableCell>
+        <div className="flex flex-wrap justify-end gap-2">
+          {device.Commands?.length ? <ConnectDialog device={device} /> : null}
+          {device.CanControl && isAVD && <AvdControls device={device} csrf={csrf} />}
+          {admin && !isAVD && <EditPhoneDialog device={device} csrf={csrf} />}
+        </div>
+      </TableCell>
+    </TableRow>
+  )
+}
+
+export function DeviceTable({ devices, users, csrf, admin }: { devices: Device[]; users: Account[]; csrf: string; admin: boolean }) {
+  return (
+    <div className="rounded-lg border">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>기기</TableHead>
+            <TableHead>상태</TableHead>
+            <TableHead>연결 정보</TableHead>
+            {admin && <TableHead>할당 사용자</TableHead>}
+            <TableHead className="text-right">작업</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {devices.map((device) => (
+            <DeviceRow key={`${device.Kind}:${device.Name}`} device={device} users={users} csrf={csrf} admin={admin} />
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   )
 }
 

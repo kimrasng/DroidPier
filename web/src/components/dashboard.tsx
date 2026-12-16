@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/sidebar"
 import { ThemeToggle } from "@/components/theme"
 import { AddUserDialog, MyAccount, UsersTable } from "@/components/accounts"
-import { AddDeviceDialog, DeviceCard, DevicesEmpty } from "@/components/devices"
+import { AddDeviceDialog, DeviceCard, DeviceTable, DevicesEmpty } from "@/components/devices"
 import { Message, PageHeader, PostForm } from "@/components/shared"
 import type { Account, DashboardPage } from "@/page"
 
@@ -130,7 +130,7 @@ function AppSidebar({ viewer, view, csrf }: { viewer: Account; view: View; csrf:
 function Notices({ page, view, loadedView }: { page: DashboardPage; view: View; loadedView: View }) {
   const fresh = view === loadedView
   return (
-    <>
+    <div className="grid gap-3 empty:hidden">
       {fresh && page.Notice && <Message kind="success">{page.Notice}</Message>}
       {fresh && page.Error && <Message kind="error">{page.Error}</Message>}
       {view === "devices" && page.HostError && <Message kind="info" title="AVD를 사용할 수 없습니다">{page.HostError}</Message>}
@@ -146,14 +146,27 @@ function Notices({ page, view, loadedView }: { page: DashboardPage; view: View; 
           가상 기기(AVD)에 연결하려면 공개 키가 필요합니다.
         </Message>
       )}
-    </>
+    </div>
   )
+}
+
+function useDesktop() {
+  const query = "(min-width: 1024px)"
+  const [desktop, setDesktop] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setDesktop(media.matches)
+    media.addEventListener("change", update)
+    return () => media.removeEventListener("change", update)
+  }, [])
+  return desktop
 }
 
 function DevicesView({ page, loadedView }: { page: DashboardPage; loadedView: View }) {
   const viewer = page.Viewer
   const devices = page.Devices ?? []
   const users = page.Users ?? []
+  const desktop = useDesktop()
   const add = (
     <AddDeviceDialog csrf={page.CSRF} users={users} busy={page.JobBusy} avdUnavailable={!!page.HostError} />
   )
@@ -166,11 +179,15 @@ function DevicesView({ page, loadedView }: { page: DashboardPage; loadedView: Vi
       />
       <Notices page={page} view="devices" loadedView={loadedView} />
       {devices.length > 0 ? (
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          {devices.map((device) => (
-            <DeviceCard key={`${device.Kind}:${device.Name}`} device={device} users={users} csrf={page.CSRF} admin={viewer.Admin} />
-          ))}
-        </div>
+        desktop ? (
+          <DeviceTable devices={devices} users={users} csrf={page.CSRF} admin={viewer.Admin} />
+        ) : (
+          <div className="grid items-start gap-4 sm:grid-cols-2">
+            {devices.map((device) => (
+              <DeviceCard key={`${device.Kind}:${device.Name}`} device={device} users={users} csrf={page.CSRF} admin={viewer.Admin} />
+            ))}
+          </div>
+        )
       ) : (
         <DevicesEmpty admin={viewer.Admin} action={add} />
       )}
@@ -207,7 +224,7 @@ export function Dashboard({ page }: { page: DashboardPage }) {
           </Button>
           <ThemeToggle />
         </header>
-        <main id="main" className="mx-auto grid w-full max-w-5xl gap-6 p-4 md:p-6">
+        <main id="main" className="mx-auto grid w-full max-w-7xl gap-6 p-4 md:p-6 lg:px-8 lg:py-8">
           {view === "devices" && <DevicesView page={page} loadedView={loadedView} />}
           {view === "users" && (
             <>
