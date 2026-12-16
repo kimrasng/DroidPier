@@ -20,6 +20,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { ThemeToggle } from "@/components/theme"
 import { AddUserDialog, MyAccount, UsersTable } from "@/components/accounts"
 import { AddDeviceDialog, DeviceCard, DevicesEmpty } from "@/components/devices"
 import { Message, PageHeader, PostForm } from "@/components/shared"
@@ -204,6 +205,7 @@ export function Dashboard({ page }: { page: DashboardPage }) {
           <Button asChild variant="ghost" size="sm" className="ml-auto">
             <a href="/"><RefreshCw aria-hidden="true" /> 새로고침</a>
           </Button>
+          <ThemeToggle />
         </header>
         <main id="main" className="mx-auto grid w-full max-w-5xl gap-6 p-4 md:p-6">
           {view === "devices" && <DevicesView page={page} loadedView={loadedView} />}

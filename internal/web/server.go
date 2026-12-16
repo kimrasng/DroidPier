@@ -31,6 +31,7 @@ const sessionCookie = "droidpier_session"
 
 var staticFiles = map[string]string{
 	"app.js":                        "text/javascript; charset=utf-8",
+	"theme.js":                      "text/javascript; charset=utf-8",
 	"app.css":                       "text/css; charset=utf-8",
 	"inter-latin-wght-normal.woff2": "font/woff2",
 	"licenses.md":                   "text/plain; charset=utf-8",

@@ -1,8 +1,10 @@
+import { ThemeToggle } from "@/components/theme"
 import { Brand, InputField, Message, PostForm, SubmitButton } from "@/components/shared"
 
 export function Login({ error }: { error: string }) {
   return (
     <main className="grid min-h-svh place-items-center px-4 py-10">
+      <ThemeToggle className="absolute top-3 right-3" />
       <div className="grid w-full max-w-sm gap-8">
         <div className="justify-self-center">
           <Brand />
