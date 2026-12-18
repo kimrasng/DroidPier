@@ -10,7 +10,7 @@ AVD를 옮기면 에뮬레이션에 드는 CPU, GPU, 메모리 사용량을 서�
 
 1. 서버에 도구를 설치하고 `host doctor`를 실행한다. 서버가 AVD를 돌릴 수 있는지, 어떤 설정을 고쳐야 하는지 확인한다.
 2. 서버에 `dev35` 같은 AVD를 만들거나, 서버에서 닿는 안드로이드 폰에 무선 디버깅을 켠다.
-3. 개발 PC에서 원격 기기 프로필을 한 번 등록한다. 이후에는 `remote-android connect dev35`처럼 이름으로 연결한다.
+3. 개발 PC에서 원격 기기 프로필을 한 번 등록한다. 이후에는 `remote-android connect dev35`처럼 이름으로 연결한다. 웹 콘솔을 쓰는 팀은 **내 계정**에서 복사한 설치 명령 한 줄(macOS·Linux `curl … | sh`, Windows PowerShell)로 설치, 키 등록, 프로필 작성과 백그라운드 연결을 한 번에 끝낸다.
 4. Android Studio의 기기 목록에서 원격 기기를 선택하고 **Run** 또는 **Debug**를 누른다. 연결을 끊고 다시 붙어도 서버의 AVD와 그 안의 앱 데이터는 남는다.
 
 ## 2. 첫 배포의 지원 범위
@@ -18,7 +18,7 @@ AVD를 옮기면 에뮬레이션에 드는 CPU, GPU, 메모리 사용량을 서�
 | 항목 | 지원 기준 |
 | --- | --- |
 | 서버 | Ubuntu 24.04 LTS, x86-64, OpenSSH 서버. AVD를 쓰는 경우 일반 사용자에게 `/dev/kvm` 접근 권한 필요 |
-| 개발 PC | Windows 11, macOS, Ubuntu 24.04. 각 OS의 네이티브 OpenSSH와 Android Studio가 사용하는 SDK Platform-Tools 사용 |
+| 개발 PC | Windows 10·11, macOS, Ubuntu 24.04 (x86-64·ARM64). 각 OS의 네이티브 OpenSSH와 Android Studio가 사용하는 SDK Platform-Tools 사용 |
 | 가상 기기 | Google Android Emulator의 Google APIs x86-64 이미지. 기본 API 35. 같은 서버에서 여러 AVD를 띄울 수 있게 하되, 동시 실행 수는 호스트 자원에 따라 결정 |
 | 실기기 | Android 11 이상을 대상으로 무선 디버깅 연결. 최초 페어링과 포트 변경 후 재연결까지 지원. 배포 시 테스트한 Android 버전과 모델 공개 |
 | 네트워크 | LAN, 기존 VPN, SSH로 접근 가능한 외부 서버. 실기기의 경우 SSH 서버에서 폰의 무선 디버깅 주소에 접근할 수 있어야 함 |
@@ -52,7 +52,10 @@ Android Studio                                      Android Emulator (AVD)
 
 - 개발 PC에서 열린 포워딩 포트와 서버의 AVD 포트는 `127.0.0.1`에 바인딩한다. 외부에서 서버에 들어오는 경로는 사용자 SSH 설정 또는 기존 VPN을 사용한다.
 - OpenSSH의 키 및 호스트 검증을 따르고, 연결 오류를 해결하기 위해 검증을 끄는 설정을 제공하지 않는다. 호스팅 서버에서 집의 실기기를 쓰려면 서버와 폰 사이에 별도 사설 경로가 있어야 한다.
-- 첫 AVD 부팅 전에 해당 개발 PC의 **ADB 공개 키**를 AVD 전용 설정에 등록한다. 개인 키는 개발 PC에 둔다. 인증을 끈 상태로 AVD를 실행하는 경로는 제공하지 않는다. 현재 Emulator 버전에서 공개 키 초기화 방식이 동작하는지 실제 이미지로 검증하고 지원 버전을 기록한다. [Google Emulator 컨테이너 예제의 키 처리](https://github.com/google/android-emulator-container-scripts/blob/master/emu/templates/launch-emulator.sh#L683-L724)
+- 첫 AVD 부팅 전에 해당 개발 PC의 **ADB 공개 키**를 AVD 전용 설정에 등록하고, 에뮬레이터에 `-append-userspace-opt androidboot.qemu.adb.pubkey=<키>`로 넘긴다(에뮬레이터는 개인 키가 있을 때만 이 값을 스스로 넘기며, 개인 키는 서버에 두지 않는다). 게스트는 첫 부팅에만 키 하나를 기록하므로 **AVD 하나에 키 하나**이고, 키 교체는 데이터 초기화(`avd rekey`)로만 한다. 기본 이미지는 키 인증을 강제하는 Google Play(user 빌드)이며, Google APIs 이미지(userdebug, `ro.adb.secure=0`)는 키를 강제하지 않음을 경고한다. [Google Emulator 컨테이너 예제의 키 처리](https://github.com/google/android-emulator-container-scripts/blob/master/emu/templates/launch-emulator.sh#L683-L724)
+- 웹 콘솔은 루프백과 Tailscale 주소에서만 평문 HTTP로 열린다. 노트북 키는 콘솔 계정으로 권한 없이 실행하는 별도 sshd(`droidpier-sshd.service`)에 `restrict,port-forwarding,permitopen=…`으로 등록해 할당된 기기로의 포워딩만 허용하고, 권한이 줄면 sshd를 재시작해 기존 연결을 끊는다. 설치 토큰(1회용, 10분)과 노트북 인증 정보는 해시로 저장하고 콘솔에서 철회할 수 있다.
+- 웹 콘솔 계정은 관리자가 비밀번호를 정해 전달하지 않는다. 첫 관리자(`web init-admin`), 사용자 초대, 비밀번호 재설정은 모두 1회용 링크(해시 저장, 만료, 철회 가능)로 하고, 초대받은 사람이 직접 사용자 이름과 비밀번호를 정한 뒤 바로 노트북 연결 안내를 받는다. 선택적인 SMTP(STARTTLS 또는 TLS 필수)로 링크를 메일로 보낸다.
+- AVD는 빠른 부팅을 유지한다. `-no-snapshot`으로 SIGTERM을 받으면 게스트가 쓰지 않은 데이터를 잃기 때문에, 종료 시 `default_boot` 스냅샷을 저장하도록 하고 서비스에 `TimeoutStopSec=120`을 둔다. 손상 시에는 `avd start NAME --cold`로 한 번만 스냅샷 없이 부팅한다.
 - 사용자별 프로필과 실행 로그는 사용자의 설정 디렉터리에 저장한다. 페어링 코드와 키 내용은 로그에 남기지 않는다. 설정을 갱신할 때는 임시 파일을 같은 디렉터리에 쓴 후 교체한다.
 - 앱이 개발 PC의 서버에 접근해야 할 때는 `adb -s <기기> reverse`를 사용한다. 예를 들어 로컬 API가 `8080`에서 실행될 때 `adb -s <기기> reverse tcp:8080 tcp:8080`을 실행하고 앱은 `127.0.0.1:8080`을 사용한다. 실제 AVD에서 왕복 응답을 검증한다. [ADB 명령 참고](https://developer.android.com/tools/adb)
 
@@ -65,6 +68,11 @@ Android Studio                                      Android Emulator (AVD)
 | 서버 | `remote-android avd start dev35` | 서비스 시작. 반복 호출 시 같은 AVD의 상태 표시 |
 | 서버 | `remote-android avd status dev35` | 서비스 상태, 기기 부팅 상태, ADB 포트와 로그 확인 방법 표시 |
 | 서버 | `remote-android avd stop dev35` | 대상 서비스만 정상 종료. 데이터 디렉터리는 유지 |
+| 서버 | `remote-android avd start dev35 --cold` | 이번 한 번만 빠른 부팅 스냅샷 없이 시작 |
+| 서버 | `remote-android avd rekey dev35 --adb-public-key ./new.pub --wipe-data` | 사용자 데이터·스냅샷을 지우고 새 ADB 키로 첫 부팅 |
+| 서버 | `remote-android web sshd-setup --listen <Tailscale IP>:2222` | 노트북 포워딩 전용 sshd를 사용자 서비스로 등록 |
+| 개발 PC | `curl -fsSL http://<콘솔>/install.sh \| sh -s -- <토큰>` 또는 PowerShell `install.ps1` | 설치, `join`, 키 등록, 웹 관리 프로필과 백그라운드 에이전트 등록 |
+| 개발 PC | `remote-android leave` | 에이전트·프로필·인증 정보를 지우고 콘솔에서 철회 |
 | 개발 PC | `remote-android profile add dev35 --ssh dev@home-server --avd-port 5555` | 서버 주소와 AVD 포트 저장 |
 | 개발 PC | `remote-android profile add phone --ssh dev@home-server --phone 192.168.1.40 --port 37171` | 서버가 접근할 실기기 IP와 현재 연결 포트 저장 |
 | 개발 PC | `remote-android connect phone --pair-port 45729` | 대화형으로 코드를 받아 페어링한 후 기기를 실행 대상으로 추가 |

@@ -29,6 +29,22 @@ var ErrRevoked = errors.New("the web console revoked this laptop; run the instal
 
 var errServiceUnsupported = errors.New("background service unsupported")
 
+// HTTPError is an error response from the web console.
+type HTTPError struct {
+	Status  int
+	Message string
+}
+
+func (e *HTTPError) Error() string { return "web console: " + e.Message }
+
+// OfflineError means the web console could not be reached.
+type OfflineError struct{ Err error }
+
+func (e *OfflineError) Error() string { return "reach the web console: " + e.Err.Error() }
+func (e *OfflineError) Unwrap() error { return e.Err }
+
+var errNotLinked = errors.New("this PC is not linked to a web console; run the install command from the console")
+
 type state struct {
 	URL        string `json:"url"`
 	Credential string `json:"credential"`
@@ -58,7 +74,7 @@ func loadState(p paths) (state, error) {
 	data, err := os.ReadFile(p.state)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return state{}, fmt.Errorf("this PC is not linked to a web console; run the install command from the console")
+			return state{}, errNotLinked
 		}
 		return state{}, err
 	}
@@ -85,7 +101,10 @@ func writeFile(path string, data []byte) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return restrictFile(path)
 }
 
 // NormalizeURL accepts the console's base URL as shown in the install command.
@@ -121,7 +140,7 @@ func call(ctx context.Context, method, base, path, credential string, body, resu
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("reach the web console: %w", err)
+		return &OfflineError{err}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -133,10 +152,11 @@ func call(ctx context.Context, method, base, path, credential string, body, resu
 	}
 	if resp.StatusCode/100 != 2 {
 		var problem Error
+		message := resp.Status
 		if json.Unmarshal(data, &problem) == nil && problem.Error != "" {
-			return fmt.Errorf("web console: %s", problem.Error)
+			message = problem.Error
 		}
-		return fmt.Errorf("web console returned %s", resp.Status)
+		return &HTTPError{Status: resp.StatusCode, Message: message}
 	}
 	if result == nil {
 		return nil
@@ -207,6 +227,7 @@ func profilesFor(a Assignment, p paths) ([]profile.Profile, error) {
 		pr := profile.Profile{
 			Name: d.Profile, SSH: a.SSH.User + "@" + a.SSH.Host, Kind: profile.Kind(d.Kind), Port: d.Port,
 			SSHPort: a.SSH.Port, Identity: p.key, KnownHosts: p.knownHosts, Managed: true,
+			Device: d.Name, ConsoleToken: d.ConsoleToken,
 		}
 		if pr.Kind == profile.Phone {
 			pr.Phone = d.Host
@@ -326,7 +347,7 @@ func Join(ctx context.Context, rawURL, token string, options JoinOptions, out io
 	}
 	where, err := installService(ctx, exe)
 	if errors.Is(err, errServiceUnsupported) {
-		fmt.Fprintln(out, "Background service is not supported on this OS; run `remote-android agent` to keep devices connected.")
+		fmt.Fprintf(out, "Background service unavailable (%v).\nRun `remote-android agent` in a terminal you keep open to keep devices connected.\n", err)
 		return nil
 	}
 	if err != nil {

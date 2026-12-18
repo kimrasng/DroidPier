@@ -13,7 +13,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 }
 
 func (Manager) List(context.Context) ([]AVD, error) { return nil, ErrUnavailable }
-func (Manager) Create(context.Context, string, int, []byte) (AVD, error) {
+func (Manager) Create(context.Context, string, int, string, []byte) (AVD, error) {
 	return AVD{}, ErrUnavailable
 }
 func (Manager) SetRunning(context.Context, string, bool) error { return ErrUnavailable }
+func (Manager) Rekey(context.Context, string, []byte) error    { return ErrUnavailable }
+func (Manager) ConsoleToken(context.Context, string) (string, error) {
+	return "", ErrUnavailable
+}

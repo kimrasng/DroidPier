@@ -21,3 +21,16 @@ func TestNormalizePublicKey(t *testing.T) {
 		t.Fatal("accepted oversized key")
 	}
 }
+
+func TestPublicKeyTokenAndImages(t *testing.T) {
+	token := base64.StdEncoding.EncodeToString(make([]byte, 524))
+	if got, err := PublicKeyToken([]byte(token + " user@laptop\n")); err != nil || got != token {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := PublicKeyToken([]byte(token + " " + token)); err == nil {
+		t.Fatal("two keys must be rejected")
+	}
+	if DefaultImage != "google_apis_playstore" || !EnforcesADBAuth(DefaultImage) || EnforcesADBAuth("google_apis") || ValidImage("default") {
+		t.Fatal("unexpected image policy")
+	}
+}

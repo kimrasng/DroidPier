@@ -35,8 +35,16 @@ func TestRestrictedSSHDForwardsOnlyAssignedPorts(t *testing.T) {
 	if _, err := os.Stat(sshd); err != nil || testing.Short() {
 		t.Skip("OpenSSH sshd is not installed")
 	}
-	// sshd's StrictModes rejects group-writable parents, so avoid shared temp roots.
-	dir, err := os.MkdirTemp("", "droidpier-sshd-")
+	// StrictModes rejects group- or world-writable parents such as /tmp,
+	// so use a private directory below the user's home like the real state dir.
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "droidpier-sshd-")
 	if err != nil {
 		t.Fatal(err)
 	}

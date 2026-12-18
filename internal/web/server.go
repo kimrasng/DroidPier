@@ -43,8 +43,10 @@ var staticFiles = map[string]string{
 
 type backend interface {
 	List(context.Context) ([]host.AVD, error)
-	Create(context.Context, string, int, []byte) (host.AVD, error)
+	Create(context.Context, string, int, string, []byte) (host.AVD, error)
 	SetRunning(context.Context, string, bool) error
+	Rekey(context.Context, string, []byte) error
+	ConsoleToken(context.Context, string) (string, error)
 }
 
 type session struct {
@@ -54,6 +56,7 @@ type session struct {
 	expires  time.Time
 	notice   string
 	install  *installView
+	link     *linkView
 }
 
 type server struct {
@@ -67,6 +70,9 @@ type server struct {
 	mu        sync.Mutex
 	sessions  map[string]session
 	logins    []time.Time
+	tokenUses []time.Time
+	formKey   []byte
+	mail      *mailer
 	jobs      sync.WaitGroup
 	hostOps   sync.Mutex
 	keys      sync.Mutex
@@ -83,6 +89,7 @@ type Config struct {
 	// PublicURL is the tailnet URL embedded in laptop install commands.
 	PublicURL  string
 	ReleaseDir string
+	Mail       MailConfig
 }
 
 // Tailscale assigns tailnet addresses from these ranges; WireGuard encrypts the traffic.
@@ -225,8 +232,16 @@ func newServer(ctx context.Context, st store, manager backend, cfg Config, logge
 	if err != nil {
 		return nil, err
 	}
-	if len(c.Users) == 0 {
-		return nil, errors.New("먼저 remote-android web init-admin으로 관리자를 설정하세요.")
+	pendingSetup := false
+	for _, i := range c.Invites {
+		pendingSetup = pendingSetup || (i.Admin && inviteStatus(i, time.Now()) == "pending")
+	}
+	if len(c.Users) == 0 && !pendingSetup {
+		return nil, errors.New("먼저 remote-android web init-admin으로 관리자 설정 링크를 만드세요.")
+	}
+	mail, err := newMailer(cfg.Mail)
+	if err != nil {
+		return nil, err
 	}
 	if err := st.edit(func(c *catalog) error {
 		for name, task := range c.Jobs {
@@ -256,7 +271,7 @@ func newServer(ctx context.Context, st store, manager backend, cfg Config, logge
 	return &server{
 		Config: cfg, store: st, host: manager, ctx: ctx, logger: logger, hosts: hosts,
 		templates: templates, sessions: make(map[string]session), dummyHash: hash,
-		restartSSHD: restartSSHD,
+		restartSSHD: restartSSHD, mail: mail, formKey: []byte(rand.Text() + rand.Text()),
 	}, nil
 }
 
@@ -291,23 +306,34 @@ func (s *server) router() http.Handler {
 	mux.HandleFunc("POST /logout", s.post(false, s.logout))
 	mux.HandleFunc("POST /account/password", s.post(false, s.changePassword))
 	mux.HandleFunc("POST /account/key", s.post(false, s.changeKey))
-	mux.HandleFunc("POST /users/add", s.post(true, s.addUser))
+	mux.HandleFunc("POST /account/email", s.post(false, s.changeEmail))
 	mux.HandleFunc("POST /users/state", s.post(true, s.setUserState))
-	mux.HandleFunc("POST /users/password", s.post(true, s.resetPassword))
+	mux.HandleFunc("POST /users/reset", s.post(true, s.issueReset))
+	mux.HandleFunc("POST /invites/create", s.post(true, s.createInvite))
+	mux.HandleFunc("POST /invites/resend", s.post(true, s.resendInvite))
+	mux.HandleFunc("POST /invites/revoke", s.post(true, s.revokeInvite))
+	mux.HandleFunc("GET /invite/{token}", s.tokenPage("invite"))
+	mux.HandleFunc("POST /invite/{token}", s.tokenSubmit("invite"))
+	mux.HandleFunc("GET /reset/{token}", s.tokenPage("reset"))
+	mux.HandleFunc("POST /reset/{token}", s.tokenSubmit("reset"))
 	mux.HandleFunc("POST /users/key", s.post(true, s.updateUserKey))
 	mux.HandleFunc("POST /devices/phone", s.post(true, s.savePhone))
 	mux.HandleFunc("POST /devices/assign", s.post(true, s.assignDevice))
 	mux.HandleFunc("POST /avds/create", s.post(true, s.createAVD))
-	mux.HandleFunc("POST /avds/state", s.post(true, s.setAVDState))
+	mux.HandleFunc("POST /avds/state", s.post(false, s.setAVDState))
+	mux.HandleFunc("POST /avds/rekey", s.post(true, s.rekeyAVD))
 	mux.HandleFunc("POST /account/install", s.post(false, s.issueOwnInstall))
 	mux.HandleFunc("POST /users/install", s.post(true, s.issueUserInstall))
 	mux.HandleFunc("POST /laptops/revoke", s.post(false, s.revokeLaptop))
 	mux.HandleFunc("GET /install.sh", s.installScript)
+	mux.HandleFunc("GET /install.ps1", s.installScript)
 	mux.HandleFunc("GET /download/remote-android", s.download)
 	mux.HandleFunc("GET /download/remote-android.sha256", s.download)
+	s.registerStudioPlugin(mux)
 	mux.HandleFunc("POST /api/join", s.apiJoin)
 	mux.HandleFunc("GET /api/devices", s.apiDevices)
 	mux.HandleFunc("POST /api/leave", s.apiLeave)
+	mux.HandleFunc("POST /api/avds/state", s.apiAVDState)
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	devTools := os.Getenv("DROIDPIER_DEV_TOOLS") == "1"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -434,4 +460,15 @@ func parseForm(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) databaseError(w http.ResponseWriter, err error) {
 	s.logger.Printf("웹 데이터베이스 오류: %v", err)
 	http.Error(w, "웹 데이터를 처리하지 못했습니다.", http.StatusInternalServerError)
+}
+
+// LinkBase returns the console origin for links printed by CLI commands.
+func LinkBase(listen, publicURL string) (string, error) {
+	if publicURL != "" {
+		return checkPublicURL(publicURL)
+	}
+	if _, err := checkListen(listen, "--listen"); err != nil {
+		return "", err
+	}
+	return "http://" + listen, nil
 }

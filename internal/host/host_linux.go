@@ -30,6 +30,8 @@ type config struct {
 	API         int    `json:"api"`
 	ConsolePort int    `json:"console_port"`
 	SDK         string `json:"sdk"`
+	// Image is the system image variant. Registrations without it use google_apis.
+	Image string `json:"image,omitempty"`
 }
 
 type app struct {
@@ -44,7 +46,7 @@ type app struct {
 // is exclusively the fixed systemd entrypoint, not an arbitrary command runner.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) < 2 {
-		return errors.New("usage: host doctor | avd create|start|status|stop NAME")
+		return errors.New("usage: host doctor | avd create|start|status|stop|rekey NAME")
 	}
 	a, err := newApp(ctx, stdin, stdout, stderr)
 	if err != nil {
@@ -54,7 +56,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return a.doctor()
 	}
 	if args[0] != "avd" {
-		return errors.New("usage: host doctor | avd create|start|status|stop NAME")
+		return errors.New("usage: host doctor | avd create|start|status|stop|rekey NAME")
 	}
 	if len(args) < 3 || !validName.MatchString(args[2]) {
 		return errors.New("AVD name must be 1-48 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit")
@@ -63,13 +65,21 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	switch args[1] {
 	case "create":
 		return a.create(name, args[3:])
-	case "start", "status", "stop", "_exec":
+	case "rekey":
+		return a.rekey(name, args[3:])
+	case "start":
+		switch {
+		case len(args) == 3:
+			return a.start(name, false)
+		case len(args) == 4 && args[3] == "--cold":
+			return a.start(name, true)
+		}
+		return errors.New("usage: avd start NAME [--cold]")
+	case "status", "stop", "_exec":
 		if len(args) != 3 {
 			return errors.New("unexpected arguments")
 		}
 		switch args[1] {
-		case "start":
-			return a.start(name)
 		case "status":
 			return a.status(name)
 		case "stop":
@@ -78,7 +88,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return a.launch(name)
 		}
 	}
-	return errors.New("usage: avd create|start|status|stop NAME")
+	return errors.New("usage: avd create|start|status|stop|rekey NAME")
 }
 
 func newApp(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) (*app, error) {
@@ -121,6 +131,10 @@ func sdkTool(sdk string, components ...string) (string, error) {
 }
 
 func (a *app) command(env []string, exe string, args ...string) error {
+	return a.commandInput(a.in, env, exe, args...)
+}
+
+func (a *app) commandInput(in io.Reader, env []string, exe string, args ...string) error {
 	c := exec.CommandContext(a.ctx, exe, args...)
 	c.WaitDelay = 2 * time.Second
 	if a.nonInteractive {
@@ -135,7 +149,7 @@ func (a *app) command(env []string, exe string, args ...string) error {
 			return err
 		}
 	}
-	c.Stdin = a.in
+	c.Stdin = in
 	c.Stdout = a.out
 	c.Stderr = a.err
 	if env != nil {
@@ -269,9 +283,10 @@ func freePair(p int) bool {
 func (a *app) create(name string, args []string) (ret error) {
 	api := 35
 	key := ""
+	image := DefaultImage
 	for i := 0; i < len(args); i++ {
 		if i+1 >= len(args) {
-			return errors.New("usage: avd create NAME --api 35 --adb-public-key PATH")
+			return errors.New("usage: avd create NAME [--api 35] [--image google_apis_playstore|google_apis] --adb-public-key PATH")
 		}
 		switch args[i] {
 		case "--api":
@@ -282,6 +297,11 @@ func (a *app) create(name string, args []string) (ret error) {
 			api = n
 		case "--adb-public-key":
 			key = args[i+1]
+		case "--image":
+			image = args[i+1]
+			if !ValidImage(image) {
+				return fmt.Errorf("unsupported image %q: use google_apis or google_apis_playstore", image)
+			}
 		default:
 			return fmt.Errorf("unknown option: %s", args[i])
 		}
@@ -294,10 +314,10 @@ func (a *app) create(name string, args []string) (ret error) {
 	if e != nil {
 		return e
 	}
-	return a.createWithKey(name, api, pub)
+	return a.createWithKey(name, api, image, pub)
 }
 
-func (a *app) createWithKey(name string, api int, pub []byte) (ret error) {
+func (a *app) createWithKey(name string, api int, image string, pub []byte) (ret error) {
 	unlock, e := a.lock()
 	if e != nil {
 		return e
@@ -349,13 +369,10 @@ func (a *app) createWithKey(name string, api int, pub []byte) (ret error) {
 	if e != nil {
 		return e
 	}
-	image := fmt.Sprintf("system-images;android-%d;google_apis;x86_64", api)
-	fmt.Fprintf(a.out, "Installing SDK packages: emulator, platform-tools, %s (accept licenses if prompted)\n", image)
-	if e = a.command(nil, manager, "--sdk_root="+sdk, "emulator", "platform-tools", image); e != nil {
+	pkg := imagePackage(api, image)
+	fmt.Fprintf(a.out, "Installing SDK packages: emulator, platform-tools, %s (accept licenses if prompted)\n", pkg)
+	if e = a.command(nil, manager, "--sdk_root="+sdk, "emulator", "platform-tools", pkg); e != nil {
 		return fmt.Errorf("SDK install failed; check network and run sdkmanager --licenses: %w", e)
-	}
-	if a.nonInteractive {
-		a.in = strings.NewReader("no\n")
 	}
 	if e = os.Mkdir(dir, 0700); e != nil {
 		return e
@@ -377,11 +394,12 @@ func (a *app) createWithKey(name string, api int, pub []byte) (ret error) {
 	if e = os.WriteFile(filepath.Join(dir, ".android", "adbkey.pub"), pub, 0600); e != nil {
 		return e
 	}
-	fmt.Fprintln(a.out, "Public-key-only bootstrap is a candidate and requires runtime validation; authentication behavior is not yet verified.")
-	if e = a.command(envFor(dir, sdk), avdm, "create", "avd", "--name", name, "--package", image, "--path", filepath.Join(dir, "device.avd")); e != nil {
+	// avdmanager asks about a custom hardware profile; answer it here instead
+	// of forwarding the caller's stdin, which may be closed or not a terminal.
+	if e = a.commandInput(strings.NewReader("no\n"), envFor(dir, sdk), avdm, "create", "avd", "--name", name, "--package", pkg, "--path", filepath.Join(dir, "device.avd")); e != nil {
 		return fmt.Errorf("AVD creation failed; check the Android SDK image and avdmanager installation: %w", e)
 	}
-	c := config{name, api, port, sdk}
+	c := config{Name: name, API: api, ConsolePort: port, SDK: sdk, Image: image}
 	b, e := json.MarshalIndent(c, "", "  ")
 	if e != nil {
 		return e
@@ -409,7 +427,7 @@ func (a *app) createWithKey(name string, api int, pub []byte) (ret error) {
 	quote := func(s string) string {
 		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(s) + `"`
 	}
-	content := "[Unit]\nDescription=DroidPier AVD " + name + "\n[Service]\nType=exec\nEnvironment=" + quote("XDG_DATA_HOME="+dataHome) + " " + quote("XDG_CONFIG_HOME="+configHome) + "\nExecStart=" + quote(exe) + " avd _exec " + name + "\nRestart=no\n[Install]\nWantedBy=default.target\n"
+	content := "[Unit]\nDescription=DroidPier AVD " + name + "\n[Service]\nType=exec\nEnvironment=" + quote("XDG_DATA_HOME="+dataHome) + " " + quote("XDG_CONFIG_HOME="+configHome) + "\nExecStart=" + quote(exe) + " avd _exec " + name + "\nRestart=no\nTimeoutStopSec=120\n[Install]\nWantedBy=default.target\n"
 	f, e := os.OpenFile(unit, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
 		return e
@@ -425,7 +443,7 @@ func (a *app) createWithKey(name string, api int, pub []byte) (ret error) {
 	if e = a.command(nil, "systemctl", "--user", "daemon-reload"); e != nil {
 		return fmt.Errorf("systemd user manager unavailable; check your user session and linger: %w", e)
 	}
-	fmt.Fprintf(a.out, "Created: %s\nConsole port: %d\nADB port: %d\nData: %s\nService: droidpier-%s.service\n", name, port, port+1, dir, name)
+	fmt.Fprintf(a.out, "Created: %s\nImage: %s\nConsole port: %d\nADB port: %d\nData: %s\nService: droidpier-%s.service\n%s\n", name, pkg, port, port+1, dir, name, authNotice(image))
 	return nil
 }
 
@@ -462,14 +480,25 @@ func (a *app) load(name string) (config, error) {
 	if e = json.Unmarshal(b, &c); e != nil {
 		return c, e
 	}
-	if c.Name != name || c.API < 21 || c.API > 100 || c.ConsolePort < 5554 || c.ConsolePort > 5680 || c.ConsolePort%2 != 0 || !filepath.IsAbs(c.SDK) {
+	if c.Image == "" {
+		c.Image = legacyImage
+	}
+	if c.Name != name || c.API < 21 || c.API > 100 || c.ConsolePort < 5554 || c.ConsolePort > 5680 || c.ConsolePort%2 != 0 || !filepath.IsAbs(c.SDK) || !ValidImage(c.Image) {
 		return c, errors.New("invalid AVD registration")
 	}
 	return c, nil
 }
 
 func unitName(name string) string { return "droidpier-" + name + ".service" }
-func (a *app) start(name string) error {
+
+// coldBootFlag asks the next _exec to ignore the quick-boot snapshot once.
+const coldBootFlag = "cold-boot"
+
+func (a *app) active(name string) bool {
+	return exec.CommandContext(a.ctx, "systemctl", "--user", "is-active", "--quiet", unitName(name)).Run() == nil
+}
+
+func (a *app) start(name string, cold bool) error {
 	unlock, e := a.lock()
 	if e != nil {
 		return e
@@ -479,14 +508,26 @@ func (a *app) start(name string) error {
 	if e != nil {
 		return fmt.Errorf("AVD %s: %w", name, e)
 	}
-	active := exec.CommandContext(a.ctx, "systemctl", "--user", "is-active", "--quiet", unitName(name)).Run() == nil
+	active := a.active(name)
+	if cold && active {
+		return fmt.Errorf("AVD %s is running; stop it before a cold boot", name)
+	}
 	if !active && !freePair(c.ConsolePort) {
 		return fmt.Errorf("port pair %d/%d is in use; stop the conflicting process and retry", c.ConsolePort, c.ConsolePort+1)
+	}
+	if cold {
+		if e = os.WriteFile(filepath.Join(a.root, name, coldBootFlag), nil, 0600); e != nil {
+			return e
+		}
 	}
 	if e = a.command(nil, "systemctl", "--user", "start", unitName(name)); e != nil {
 		return e
 	}
 	return a.status(name)
+}
+
+func (a *app) snapshotPath(name string) string {
+	return filepath.Join(a.root, name, "device.avd", "snapshots", "default_boot")
 }
 func (a *app) status(name string) error {
 	c, e := a.load(name)
@@ -503,7 +544,11 @@ func (a *app) status(name string) error {
 	if state == "inactive" || state == "failed" {
 		boot = "not running"
 	}
-	fmt.Fprintf(a.out, "AVD: %s\nService: %s\nBoot: %s\nConsole port: %d\nADB port: %d\nData: %s\nLogs: journalctl --user -u %s\n", name, state, boot, c.ConsolePort, c.ConsolePort+1, filepath.Join(a.root, name), unitName(name))
+	snapshot := "none; the next start is a cold boot"
+	if _, err := os.Stat(a.snapshotPath(name)); err == nil {
+		snapshot = "default_boot (quick boot; use avd start " + name + " --cold to ignore it once)"
+	}
+	fmt.Fprintf(a.out, "AVD: %s\nImage: %s\nService: %s\nBoot: %s\nSnapshot: %s\nConsole port: %d\nADB port: %d\nData: %s\nLogs: journalctl --user -u %s\n%s\n", name, imagePackage(c.API, c.Image), state, boot, snapshot, c.ConsolePort, c.ConsolePort+1, filepath.Join(a.root, name), unitName(name), authNotice(c.Image))
 	if state == "unknown" {
 		if e == nil {
 			return errors.New("systemd returned no service state")
@@ -519,7 +564,69 @@ func (a *app) stop(name string) error {
 	if e := a.command(nil, "systemctl", "--user", "stop", unitName(name)); e != nil {
 		return e
 	}
-	fmt.Fprintf(a.out, "Stopped: %s; data preserved at %s\n", name, filepath.Join(a.root, name))
+	fmt.Fprintf(a.out, "Stopped: %s; guest state saved to the quick-boot snapshot, data preserved at %s\n", name, filepath.Join(a.root, name))
+	return nil
+}
+
+// rekey replaces the AVD's ADB public key. The guest copies the key into
+// /data only on its first boot, so userdata and snapshots are wiped.
+func (a *app) rekey(name string, args []string) error {
+	key, wipe := "", false
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--adb-public-key" && i+1 < len(args):
+			key = args[i+1]
+			i++
+		case args[i] == "--wipe-data":
+			wipe = true
+		default:
+			return errors.New("usage: avd rekey NAME --adb-public-key PATH --wipe-data")
+		}
+	}
+	if key == "" || !wipe {
+		return errors.New("usage: avd rekey NAME --adb-public-key PATH --wipe-data (the AVD's apps and data are erased)")
+	}
+	pub, e := validateKey(key)
+	if e != nil {
+		return e
+	}
+	return a.rekeyWithKey(name, pub)
+}
+
+func (a *app) rekeyWithKey(name string, pub []byte) error {
+	unlock, e := a.lock()
+	if e != nil {
+		return e
+	}
+	if _, e = a.load(name); e != nil {
+		unlock()
+		return fmt.Errorf("AVD %s: %w", name, e)
+	}
+	wasActive := a.active(name)
+	if e = a.command(nil, "systemctl", "--user", "stop", unitName(name)); e != nil {
+		unlock()
+		return e
+	}
+	dir := filepath.Join(a.root, name)
+	images, e := filepath.Glob(filepath.Join(dir, "device.avd", "userdata-qemu.img*"))
+	if e == nil {
+		for _, path := range append(images, filepath.Join(dir, "device.avd", "snapshots")) {
+			if e = os.RemoveAll(path); e != nil {
+				break
+			}
+		}
+	}
+	if e == nil {
+		e = atomicFile(filepath.Join(dir, ".android", "adbkey.pub"), pub, 0600)
+	}
+	unlock()
+	if e != nil {
+		return fmt.Errorf("rekey %s: %w", name, e)
+	}
+	fmt.Fprintf(a.out, "Rekeyed: %s; userdata and snapshots were erased and the new key applies on the next (first) boot\n", name)
+	if wasActive {
+		return a.start(name, false)
+	}
 	return nil
 }
 func (a *app) launch(name string) error {
@@ -532,12 +639,40 @@ func (a *app) launch(name string) error {
 		return e
 	}
 	dir := filepath.Join(a.root, name)
-	if _, e = os.Stat(filepath.Join(dir, ".android", "adbkey.pub")); e != nil {
+	key, e := os.ReadFile(filepath.Join(dir, ".android", "adbkey.pub"))
+	if e != nil {
 		return fmt.Errorf("missing isolated public key: %w", e)
 	}
-	fmt.Fprintln(a.err, "Public-key-only bootstrap and emulator authentication are pending runtime validation.")
-	args := []string{emulator, "-avd", name, "-ports", fmt.Sprintf("%d,%d", c.ConsolePort, c.ConsolePort+1),
-		"-no-window", "-no-audio", "-no-boot-anim", "-accel", "on", "-gpu", "software", "-no-snapshot"}
+	cold := false
+	if e = os.Remove(filepath.Join(dir, coldBootFlag)); e == nil {
+		cold = true
+	}
+	args, e := emulatorArgs(emulator, c, key, cold)
+	if e != nil {
+		return e
+	}
+	fmt.Fprintln(a.err, authNotice(c.Image))
 	// Replace the service entrypoint so systemd signals the emulator directly.
 	return syscall.Exec(emulator, args, envFor(dir, c.SDK))
+}
+
+// emulatorArgs builds the headless emulator command line. The emulator only
+// forwards androidboot.qemu.adb.pubkey itself when a private adbkey exists,
+// which DroidPier never stores, so the public key is passed explicitly. The
+// guest stores that single key on its first boot only: one AVD, one ADB key.
+//
+// Quick boot stays enabled: on SIGTERM the emulator saves the default_boot
+// snapshot, which also preserves writes the guest has not flushed yet.
+func emulatorArgs(emulator string, c config, key []byte, cold bool) ([]string, error) {
+	token, err := PublicKeyToken(key)
+	if err != nil {
+		return nil, fmt.Errorf("isolated public key: %w", err)
+	}
+	args := []string{emulator, "-avd", c.Name, "-ports", fmt.Sprintf("%d,%d", c.ConsolePort, c.ConsolePort+1),
+		"-no-window", "-no-audio", "-no-boot-anim", "-accel", "on", "-gpu", "software",
+		"-append-userspace-opt", "androidboot.qemu.adb.pubkey=" + token}
+	if cold {
+		args = append(args, "-no-snapshot-load")
+	}
+	return args, nil
 }

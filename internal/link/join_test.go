@@ -27,7 +27,7 @@ func TestAssignmentProfilesUseDedicatedKeyAndPinnedHost(t *testing.T) {
 		User: "min",
 		SSH:  SSH{User: "dohyun", Host: "100.64.0.10", Port: 2222, HostKeys: []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey))) + " comment"}},
 		Devices: []Device{
-			{Profile: "avd-dev35", Name: "dev35", Kind: "avd", Host: "127.0.0.1", Port: 5555},
+			{Profile: "avd-dev35", Name: "dev35", Kind: "avd", Host: "127.0.0.1", Port: 5555, ConsoleToken: "console-token"},
 			{Profile: "phone-pixel", Name: "pixel", Kind: "phone", Host: "192.0.2.4", Port: 37171},
 		},
 	}
@@ -36,7 +36,7 @@ func TestAssignmentProfilesUseDedicatedKeyAndPinnedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := profile.Profile{Name: "avd-dev35", SSH: "dohyun@100.64.0.10", Kind: profile.AVD, Port: 5555,
-		SSHPort: 2222, Identity: p.key, KnownHosts: p.knownHosts, Managed: true}
+		SSHPort: 2222, Identity: p.key, KnownHosts: p.knownHosts, Managed: true, Device: "dev35", ConsoleToken: "console-token"}
 	if len(profiles) != 2 || profiles[0] != want || profiles[1].Phone != "192.0.2.4" {
 		t.Fatalf("unexpected profiles: %+v", profiles)
 	}

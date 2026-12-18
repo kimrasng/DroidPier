@@ -66,8 +66,10 @@ func findADB(explicit string) (string, error) {
 		name = "adb.exe"
 	}
 	var roots []string
-	if sdk := os.Getenv("ANDROID_HOME"); sdk != "" {
-		roots = append(roots, sdk)
+	for _, key := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if sdk := os.Getenv(key); sdk != "" {
+			roots = append(roots, sdk)
+		}
 	}
 	home, _ := os.UserHomeDir()
 	switch runtime.GOOS {

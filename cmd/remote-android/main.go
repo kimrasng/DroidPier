@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,18 +25,24 @@ const help = `remote-android — use remote Android devices with Android Studio
 
 Server (Ubuntu x86-64):
   remote-android host doctor
-  remote-android avd create NAME [--api 35] --adb-public-key PATH
-  remote-android avd start|status|stop NAME
+  remote-android avd create NAME [--api 35] [--image google_apis_playstore|google_apis] --adb-public-key PATH
+  remote-android avd start NAME [--cold]
+  remote-android avd status|stop NAME
+  remote-android avd rekey NAME --adb-public-key PATH --wipe-data
   remote-android web --help
 
 Development PC:
   remote-android join URL TOKEN [--adb PATH] [--name NAME] [--no-service]
-  remote-android agent
+  remote-android agent [--as emulator|device] [--log PATH]
+  remote-android devices [--json [--watch]]
+  remote-android device start|stop NAME [--json]
+  remote-android device connect NAME [--as emulator|device] [--json]
+  remote-android device disconnect NAME [--json]
   remote-android leave
   remote-android profile add NAME --ssh TARGET --avd-port PORT
   remote-android profile add NAME --ssh TARGET --phone IP --port PORT
   remote-android profile list | remove NAME
-  remote-android connect NAME [--adb PATH] [--pair-port PORT] [--port PORT] [--phone IP]
+  remote-android connect NAME [--adb PATH] [--as emulator|device] [--pair-port PORT] [--port PORT] [--phone IP]
   remote-android pair NAME --pair-port PORT [--adb PATH]
 
   remote-android version
@@ -44,12 +51,18 @@ join links this PC to a web console with the install token shown there and
 installs a background agent that keeps the assigned devices connected.
 Pass --port for a phone's updated connection port. Pass both --phone and --port
 if the IP also changed. --pair-port is the separate port shown with the pairing code.
+AVDs appear in Android Studio as emulators (emulator-55xx) by default; --as device
+uses an adb connect serial (127.0.0.1:PORT) instead.
 `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()
+	var reported reportedError
+	if errors.As(err, &reported) {
+		os.Exit(1)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
@@ -102,11 +115,12 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 		return pair(ctx, args[1], args[2:], in, out, stderr)
 	case "join":
 		return join(ctx, args[1:], out)
+	case "devices":
+		return devices(ctx, args[1:], in, out)
+	case "device":
+		return device(ctx, args[1:], out)
 	case "agent":
-		if len(args) != 1 {
-			return fmt.Errorf("usage: remote-android agent")
-		}
-		return link.RunAgent(ctx, out)
+		return agent(ctx, args[1:], out)
 	case "leave":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: remote-android leave")
@@ -151,6 +165,7 @@ func connect(ctx context.Context, name string, args []string, in *os.File, out, 
 	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	adb := flags.String("adb", "", "")
+	mode := flags.String("as", client.ModeEmulator, "")
 	pairPort := flags.Int("pair-port", 0, "")
 	port := flags.Int("port", 0, "")
 	phone := flags.String("phone", "", "")
@@ -194,6 +209,7 @@ func connect(ctx context.Context, name string, args []string, in *os.File, out, 
 	}
 	options := client.Options{
 		ADBPath:  *adb,
+		Mode:     *mode,
 		PairPort: *pairPort,
 		PairingCode: func(ctx context.Context) ([]byte, error) {
 			return readPairingCode(ctx, in, stderr)
@@ -252,6 +268,29 @@ func join(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	return link.Join(ctx, args[0], args[1], link.JoinOptions{ADBPath: *adb, Name: *name, Service: !*noService}, out)
+}
+
+func agent(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("agent", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	logPath := flags.String("log", "", "")
+	mode := flags.String("as", client.ModeEmulator, "")
+	if err := parseFlags(flags, args); err != nil {
+		return fmt.Errorf("usage: remote-android agent [--as emulator|device] [--log PATH]")
+	}
+	if *logPath != "" {
+		// Scheduled Tasks have no output stream; start a fresh log when it grows large.
+		if info, err := os.Stat(*logPath); err == nil && info.Size() > 10<<20 {
+			_ = os.Remove(*logPath)
+		}
+		file, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		out = file
+	}
+	return link.RunAgent(ctx, out, link.AgentOptions{Mode: *mode})
 }
 
 func listProfiles(out io.Writer) error {

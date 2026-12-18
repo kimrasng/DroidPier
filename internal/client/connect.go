@@ -14,10 +14,19 @@ type Options struct {
 	ADBPath     string
 	PairPort    int
 	PairingCode func(context.Context) ([]byte, error)
-	// LocalPort is a preferred loopback port; another is chosen if it is busy.
+	// LocalPort is a preferred loopback port (the console port in emulator
+	// mode); another is chosen if it is busy.
 	LocalPort int
+	// Mode is "emulator" (default for AVDs: emulator-55xx serials) or
+	// "device" (an adb connect 127.0.0.1:port serial).
+	Mode      string
 	Connected func(serial string)
 }
+
+const (
+	ModeEmulator = "emulator"
+	ModeDevice   = "device"
+)
 
 func prepare(ctx context.Context, p profile.Profile, options Options) (adbClient, sshClient, error) {
 	if err := p.Validate(); err != nil {
@@ -55,9 +64,15 @@ func Pair(ctx context.Context, p profile.Profile, options Options, out io.Writer
 }
 
 func Connect(ctx context.Context, p profile.Profile, options Options, out, stderr io.Writer) error {
+	if options.Mode != "" && options.Mode != ModeEmulator && options.Mode != ModeDevice {
+		return fmt.Errorf("--as must be emulator or device")
+	}
 	adb, ssh, err := prepare(ctx, p, options)
 	if err != nil {
 		return err
+	}
+	if p.Kind == profile.AVD && options.Mode != ModeDevice {
+		return connectEmulator(ctx, adb, ssh, p, options, out)
 	}
 
 	fmt.Fprintf(out, "ADB: %s\n", adb.path)

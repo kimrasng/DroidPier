@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,21 +44,31 @@ type sshClient struct {
 	options []string
 }
 
+// sshPath quotes a file path for an OpenSSH option value. OpenSSH expands %
+// tokens, splits unquoted known_hosts values on spaces and treats backslashes
+// as escapes, so Windows paths use forward slashes, which it also accepts.
+func sshPath(path, goos string) string {
+	if goos == "windows" {
+		path = strings.ReplaceAll(path, `\`, "/")
+	}
+	return `"` + strings.ReplaceAll(path, "%", "%%") + `"`
+}
+
 // profileOptions pins a web-linked profile to its dedicated key, port and
 // known_hosts file, independent of the user's ~/.ssh/config.
-func profileOptions(p profile.Profile) []string {
+func profileOptions(p profile.Profile, goos string) []string {
 	if p.Identity == "" {
 		return nil
 	}
-	// OpenSSH expands % tokens in these paths and splits unquoted known_hosts values.
-	quote := func(path string) string { return `"` + strings.ReplaceAll(path, "%", "%%") + `"` }
+	knownHosts := sshPath(p.KnownHosts, goos)
 	options := []string{
 		"-F", "none",
-		"-o", "IdentityFile=" + quote(p.Identity),
+		"-o", "IdentityFile=" + sshPath(p.Identity, goos),
 		"-o", "IdentitiesOnly=yes",
 		"-o", "IdentityAgent=none",
-		"-o", "UserKnownHostsFile=" + quote(p.KnownHosts),
-		"-o", "GlobalKnownHostsFile=none",
+		"-o", "UserKnownHostsFile=" + knownHosts,
+		// Older Windows OpenSSH releases do not accept "none" here.
+		"-o", "GlobalKnownHostsFile=" + knownHosts,
 		"-o", "CheckHostIP=no",
 		"-o", "UpdateHostKeys=no",
 		"-o", "PasswordAuthentication=no",
@@ -68,13 +80,34 @@ func profileOptions(p profile.Profile) []string {
 	return options
 }
 
-func openSSH(ctx context.Context, p profile.Profile) (sshClient, error) {
+// findSSH prefers the OpenSSH client bundled with Windows over other ssh
+// commands on PATH, such as Git for Windows' MSYS build.
+func findSSH() (string, error) {
+	if runtime.GOOS == "windows" {
+		if root := os.Getenv("SystemRoot"); root != "" {
+			if path, err := exec.LookPath(filepath.Join(root, "System32", "OpenSSH", "ssh.exe")); err == nil {
+				return path, nil
+			}
+		}
+		if path, err := exec.LookPath("ssh"); err == nil {
+			return path, nil
+		}
+		return "", fmt.Errorf("Windows OpenSSH client not found; install it from an administrator PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0")
+	}
 	path, err := exec.LookPath("ssh")
 	if err != nil {
-		return sshClient{}, fmt.Errorf("OpenSSH client not found; install the native ssh command")
+		return "", fmt.Errorf("OpenSSH client not found; install the native ssh command")
+	}
+	return path, nil
+}
+
+func openSSH(ctx context.Context, p profile.Profile) (sshClient, error) {
+	path, err := findSSH()
+	if err != nil {
+		return sshClient{}, err
 	}
 	target := p.SSH
-	client := sshClient{path: path, target: target, options: append(slices.Clone(sshOptions), profileOptions(p)...)}
+	client := sshClient{path: path, target: target, options: append(slices.Clone(sshOptions), profileOptions(p, runtime.GOOS)...)}
 	args := append(slices.Clone(client.options), "-G", "--", target)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = time.Second
@@ -100,19 +133,31 @@ func openSSH(ctx context.Context, p profile.Profile) (sshClient, error) {
 
 type tunnel struct {
 	serial string
+	// locals holds the loopback endpoint of each forward, in request order.
+	locals []string
 	cmd    *exec.Cmd
 	log    *sshLog
 	done   chan struct{}
 	err    error // Published by closing done.
 }
 
+type forward struct {
+	host string
+	port int
+}
+
 func (s sshClient) openTunnel(ctx context.Context, remoteHost string, remotePort, localPort int) (*tunnel, error) {
+	return s.openTunnels(ctx, []forward{{remoteHost, remotePort}}, localPort)
+}
+
+// openTunnels starts one ssh process with a local forward per destination.
+func (s sshClient) openTunnels(ctx context.Context, forwards []forward, localPort int) (*tunnel, error) {
 	for attempt := range 3 {
 		preferred := 0
 		if attempt == 0 {
 			preferred = localPort
 		}
-		forward, err := s.startTunnel(remoteHost, remotePort, preferred)
+		forward, err := s.startTunnel(forwards, preferred)
 		if err != nil {
 			return nil, err
 		}
@@ -137,30 +182,39 @@ func (s sshClient) openTunnel(ctx context.Context, remoteHost string, remotePort
 	return nil, fmt.Errorf("could not bind a local SSH port after three attempts")
 }
 
-func (s sshClient) startTunnel(remoteHost string, remotePort, localPort int) (*tunnel, error) {
-	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)))
-	if err != nil && localPort != 0 {
-		listener, err = net.Listen("tcp4", "127.0.0.1:0")
+func (s sshClient) startTunnel(forwards []forward, localPort int) (*tunnel, error) {
+	args := append(slices.Clone(s.options), "-o", "LogLevel=DEBUG1")
+	var locals []string
+	for i, f := range forwards {
+		preferred := 0
+		if i == 0 {
+			preferred = localPort
+		}
+		listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(preferred)))
+		if err != nil && preferred != 0 {
+			listener, err = net.Listen("tcp4", "127.0.0.1:0")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("choose a loopback port: %w", err)
+		}
+		local := listener.Addr().String()
+		if err := listener.Close(); err != nil {
+			return nil, fmt.Errorf("release temporary loopback listener: %w", err)
+		}
+		locals = append(locals, local)
+		args = append(args, "-L", local+":"+net.JoinHostPort(f.host, strconv.Itoa(f.port)))
 	}
-	if err != nil {
-		return nil, fmt.Errorf("choose a loopback port: %w", err)
-	}
-	serial := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		return nil, fmt.Errorf("release temporary loopback listener: %w", err)
-	}
-
-	destination := net.JoinHostPort(remoteHost, strconv.Itoa(remotePort))
-	args := append(slices.Clone(s.options), "-o", "LogLevel=DEBUG1", "-L", serial+":"+destination, "--", s.target)
+	serial := locals[0]
+	args = append(args, "--", s.target)
 	cmd := exec.Command(s.path, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = 2 * time.Second
-	log := &sshLog{localEndpoint: serial, ready: make(chan struct{})}
+	log := &sshLog{localEndpoint: serial, extra: locals[1:], ready: make(chan struct{})}
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start OpenSSH: %w", err)
 	}
-	t := &tunnel{serial: serial, cmd: cmd, log: log, done: make(chan struct{})}
+	t := &tunnel{serial: serial, locals: locals, cmd: cmd, log: log, done: make(chan struct{})}
 	go func() {
 		t.err = cmd.Wait()
 		close(t.done)
@@ -198,6 +252,8 @@ func (t *tunnel) exitError(target string) error {
 type sshLog struct {
 	mu            sync.Mutex
 	localEndpoint string
+	extra         []string // Further forwards that must also be set up.
+	extraSeen     int
 	ready         chan struct{}
 	forwardSeen   bool
 	announced     bool
@@ -229,9 +285,14 @@ func (l *sshLog) record(line string) {
 	if strings.HasPrefix(line, "debug1: Local connections to "+l.localEndpoint+" forwarded to remote address ") {
 		l.forwardSeen = true
 	}
+	for _, endpoint := range l.extra {
+		if strings.HasPrefix(line, "debug1: Local connections to "+endpoint+" forwarded to remote address ") {
+			l.extraSeen++
+		}
+	}
 	// OpenSSH enters the client loop only after setting up local forwarding.
 	// With ExitOnForwardFailure it exits instead if our listener failed to bind.
-	if l.forwardSeen && !l.announced && line == "debug1: Entering interactive session." {
+	if l.forwardSeen && l.extraSeen >= len(l.extra) && !l.announced && line == "debug1: Entering interactive session." {
 		l.announced = true
 		close(l.ready)
 	}

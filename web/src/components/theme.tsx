@@ -24,7 +24,7 @@ function apply(choice: Choice) {
   document.documentElement.classList.toggle("dark", dark)
 }
 
-export function ThemeToggle({ className }: { className?: string }) {
+function useTheme() {
   const [choice, setChoice] = useState<Choice>(readChoice)
   useEffect(() => {
     apply(choice)
@@ -36,6 +36,22 @@ export function ThemeToggle({ className }: { className?: string }) {
     media.addEventListener("change", update)
     return () => media.removeEventListener("change", update)
   }, [choice])
+  return [choice, setChoice] as const
+}
+
+// ThemeRadio is the theme choice inside an open dropdown menu.
+export function ThemeRadio() {
+  const [choice, setChoice] = useTheme()
+  return (
+    <DropdownMenuRadioGroup value={choice} onValueChange={(value) => setChoice(value as Choice)}>
+      <DropdownMenuRadioItem value="light"><Sun aria-hidden="true" /> 라이트</DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value="dark"><Moon aria-hidden="true" /> 다크</DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value="system"><Monitor aria-hidden="true" /> 시스템 설정</DropdownMenuRadioItem>
+    </DropdownMenuRadioGroup>
+  )
+}
+
+export function ThemeToggle({ className }: { className?: string }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -45,11 +61,7 @@ export function ThemeToggle({ className }: { className?: string }) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup value={choice} onValueChange={(value) => setChoice(value as Choice)}>
-          <DropdownMenuRadioItem value="light"><Sun aria-hidden="true" /> 라이트</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark"><Moon aria-hidden="true" /> 다크</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="system"><Monitor aria-hidden="true" /> 시스템 설정</DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
+        <ThemeRadio />
       </DropdownMenuContent>
     </DropdownMenu>
   )

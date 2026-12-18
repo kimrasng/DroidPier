@@ -115,6 +115,12 @@ func taskXML(exe, user, log string) string {
 `
 }
 
+// icaclsArgs grants full control to one SID and drops inherited entries.
+// The SID form avoids ambiguity with localized or domain account names.
+func icaclsArgs(path, sid string) []string {
+	return []string{path, "/inheritance:r", "/grant:r", "*" + sid + ":F"}
+}
+
 // utf16File encodes text as UTF-16LE with a byte order mark, which schtasks
 // expects for XML task definitions.
 func utf16File(s string) []byte {

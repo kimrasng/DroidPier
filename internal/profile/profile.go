@@ -32,6 +32,10 @@ type Profile struct {
 	Identity   string `json:"identity,omitempty"`
 	KnownHosts string `json:"known_hosts,omitempty"`
 	Managed    bool   `json:"managed,omitempty"`
+	// Device is the device's name on the server, such as the AVD name.
+	Device string `json:"device,omitempty"`
+	// ConsoleToken authenticates to the remote AVD's emulator console.
+	ConsoleToken string `json:"console_token,omitempty"`
 }
 
 func ValidateName(name string) error {
@@ -74,6 +78,9 @@ func (p Profile) Validate() error {
 			return fmt.Errorf("invalid SSH file path %q: use an absolute path without quotes", path)
 		}
 	}
+	if strings.ContainsAny(p.ConsoleToken, " \t\r\n\x00") || len(p.ConsoleToken) > 256 {
+		return fmt.Errorf("invalid emulator console token")
+	}
 	if (p.Identity == "") != (p.KnownHosts == "") {
 		return fmt.Errorf("a dedicated SSH identity requires its own known_hosts file")
 	}
@@ -91,6 +98,14 @@ func (p Profile) Validate() error {
 		return fmt.Errorf("unknown profile kind %q", p.Kind)
 	}
 	return nil
+}
+
+// DeviceName is the server-side device name shown to local tools.
+func (p Profile) DeviceName() string {
+	if p.Device != "" {
+		return p.Device
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(p.Name, "avd-"), "phone-")
 }
 
 func (p Profile) DeviceHost() string {

@@ -1,0 +1,100 @@
+#!/bin/sh
+# Fake remote-android implementing the CLI JSON contract, for `./gradlew runIde -PfakeCli=dev/fake-remote-android`
+# and manual testing. State lives in $FAKE_DROIDPIER_STATE (default: $TMPDIR/droidpier-fake), one file per device.
+# FAKE_DROIDPIER_MODE=not_linked|old (or the same word in "$FAKE_DROIDPIER_STATE.mode") makes every command fail like
+# an unlinked laptop or a pre-JSON CLI.
+set -u
+state=${FAKE_DROIDPIER_STATE:-"${TMPDIR:-/tmp}/droidpier-fake"}
+server=${FAKE_DROIDPIER_SERVER:-http://100.71.97.35:8080}
+
+seed() {
+	mkdir -p "$state"
+	[ -n "$(ls "$state" 2>/dev/null)" ] && return
+	printf 'kind=avd\nstate=running\nconnected=true\nserial=emulator-5584\napi=35\nimage=google_apis_playstore\nmodel=\nmessage=\n' >"$state/dev35"
+	printf 'kind=avd\nstate=stopped\nconnected=false\nserial=\napi=34\nimage=google_apis_playstore\nmodel=\nmessage=\n' >"$state/dev34"
+	printf 'kind=phone\nstate=unknown\nconnected=false\nserial=192.168.0.23:5555\napi=\nimage=\nmodel=Pixel 7\nmessage=무선 디버깅 페어링이 필요합니다.\n' >"$state/pixel7"
+}
+
+get() { sed -n "s/^$2=//p" "$state/$1"; }
+
+set_field() {
+	sed "s/^$2=.*/$2=$3/" "$state/$1" >"$state/$1.tmp" && mv "$state/$1.tmp" "$state/$1"
+}
+
+snapshot() {
+	printf '{"version":1,"server":"%s","user":"minji","agent":{"running":true},"devices":[' "$server"
+	sep=
+	for f in "$state"/*; do
+		name=$(basename "$f")
+		api=$(get "$name" api)
+		[ -n "$api" ] || api=0
+		printf '%s{"name":"%s","kind":"%s","state":"%s","connected":%s,"serial":"%s","api":%s,"image":"%s","model":"%s","message":"%s"}' \
+			"$sep" "$name" "$(get "$name" kind)" "$(get "$name" state)" "$(get "$name" connected)" "$(get "$name" serial)" \
+			"$api" "$(get "$name" image)" "$(get "$name" model)" "$(get "$name" message)"
+		sep=,
+	done
+	printf ']}\n'
+}
+
+fail() {
+	printf '{"error":"%s","code":"%s"}\n' "$1" "$2"
+	exit 1
+}
+
+mode=${FAKE_DROIDPIER_MODE:-}
+# A "mode" file next to the state directory switches modes while the IDE is running.
+[ -z "$mode" ] && [ -f "$state.mode" ] && mode=$(cat "$state.mode")
+case "$mode" in
+not_linked) fail "이 노트북은 웹 콘솔에 연결되어 있지 않습니다. 설치 명령을 실행하세요." not_linked ;;
+old)
+	echo "unknown command: $1" >&2
+	exit 2
+	;;
+esac
+
+seed
+case "${1:-} ${2:-}" in
+"version "*) echo "remote-android fake" ;;
+"devices --json")
+	if [ "${3:-}" = "--watch" ]; then
+		last=
+		ticks=0
+		while :; do
+			now=$(snapshot)
+			if [ "$now" != "$last" ] || [ "$ticks" -ge 30 ]; then
+				printf '%s\n' "$now"
+				last=$now
+				ticks=0
+			fi
+			sleep 1
+			ticks=$((ticks + 1))
+		done
+	fi
+	snapshot
+	;;
+"device start" | "device stop" | "device connect" | "device disconnect")
+	name=${3:-}
+	[ -f "$state/$name" ] || fail "할당되지 않은 기기입니다: $name" not_found
+	case "$2" in
+	start)
+		set_field "$name" state starting
+		sleep 2
+		set_field "$name" state running
+		[ -n "$(get "$name" serial)" ] || set_field "$name" serial emulator-5586
+		;;
+	stop)
+		set_field "$name" state stopping
+		sleep 2
+		set_field "$name" state stopped
+		set_field "$name" connected false
+		;;
+	connect) set_field "$name" connected true ;;
+	disconnect) set_field "$name" connected false ;;
+	esac
+	printf '{"ok":true,"name":"%s"}\n' "$name"
+	;;
+*)
+	echo "usage: remote-android devices --json [--watch] | device start|stop|connect|disconnect NAME --json" >&2
+	exit 2
+	;;
+esac

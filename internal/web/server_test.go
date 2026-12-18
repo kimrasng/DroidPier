@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,9 +25,10 @@ import (
 const memberPassword = "initial-member-password"
 
 type creation struct {
-	name string
-	api  int
-	key  string
+	name  string
+	api   int
+	image string
+	key   string
 }
 
 type fakeHost struct {
@@ -46,8 +48,8 @@ func (f *fakeHost) List(context.Context) ([]host.AVD, error) {
 	return result, nil
 }
 
-func (f *fakeHost) Create(ctx context.Context, name string, api int, key []byte) (host.AVD, error) {
-	f.create <- creation{name, api, string(key)}
+func (f *fakeHost) Create(ctx context.Context, name string, api int, image string, key []byte) (host.AVD, error) {
+	f.create <- creation{name, api, image, string(key)}
 	select {
 	case <-ctx.Done():
 		return host.AVD{}, ctx.Err()
@@ -58,9 +60,26 @@ func (f *fakeHost) Create(ctx context.Context, name string, api int, key []byte)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	avd := host.AVD{Name: name, API: api, ADBPort: 5557, Status: "inactive"}
+	token, _ := host.PublicKeyToken(key)
+	avd := host.AVD{Name: name, API: api, Image: image, ADBPort: 5557, Status: "inactive", Key: token}
 	f.avds[name] = avd
 	return avd, nil
+}
+
+func (f *fakeHost) Rekey(_ context.Context, name string, key []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	avd, ok := f.avds[name]
+	if !ok {
+		return errors.New("AVD does not exist")
+	}
+	avd.Key, _ = host.PublicKeyToken(key)
+	f.avds[name] = avd
+	return nil
+}
+
+func (f *fakeHost) ConsoleToken(_ context.Context, name string) (string, error) {
+	return "console-" + name, nil
 }
 
 func (f *fakeHost) SetRunning(_ context.Context, name string, running bool) error {
@@ -148,13 +167,77 @@ func (b *browser) post(path string, form url.Values, status int) {
 	b.request("POST", path, form, status)
 }
 
-func testConsole(t *testing.T, f backend) (*server, string, string) {
+// seedAdmin stores an administrator the way the password-printing init-admin
+// of earlier releases did, so every test also covers those accounts.
+func seedAdmin(t *testing.T, dir string) string {
 	t.Helper()
-	dir := t.TempDir()
-	password, err := AdminPassword(dir, "admin", false)
+	st, err := openStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.db.Close()
+	password := rand.Text()
+	hash, err := passwordHash(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.edit(func(c *catalog) error {
+		c.Users["admin"] = account{Username: "admin", DisplayName: "admin", Admin: true, Password: hash, Revision: 1}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return password
+}
+
+// tokenCSRF opens a link page and returns its form token.
+func (b *browser) tokenCSRF(path string) string {
+	b.t.Helper()
+	body := b.request("GET", path, nil, http.StatusOK)
+	match := pageData.FindStringSubmatch(body)
+	var view tokenView
+	if len(match) != 2 || json.Unmarshal([]byte(html.UnescapeString(match[1])), &view) != nil || view.CSRF == "" {
+		b.t.Fatalf("%s did not render a usable form", path)
+	}
+	return view.CSRF
+}
+
+// invite creates an invite through the admin's console and returns its path.
+func (b *browser) invite(form url.Values) string {
+	b.t.Helper()
+	if form.Get("ttl") == "" {
+		form.Set("ttl", "72h")
+	}
+	if form.Get("role") == "" {
+		form.Set("role", "member")
+	}
+	b.post("/invites/create", form, http.StatusSeeOther)
+	link := b.dashboard().Link
+	if link == nil {
+		b.t.Fatal("invite link missing")
+	}
+	u, err := url.Parse(link.URL)
+	if err != nil || !strings.HasPrefix(u.Path, "/invite/") {
+		b.t.Fatalf("invalid invite link %q", link.URL)
+	}
+	return u.Path
+}
+
+// addMember invites a member and signs up in a separate browser.
+func (b *browser) addMember(username, displayName, adbKey string) *browser {
+	b.t.Helper()
+	path := b.invite(url.Values{"name": {displayName}})
+	guest := openBrowser(b.t, b.base)
+	csrf := guest.tokenCSRF(path)
+	guest.request("POST", path, url.Values{"csrf": {csrf}, "username": {username}, "display_name": {displayName},
+		"password": {memberPassword}, "password_confirm": {memberPassword}, "adb_key": {adbKey}}, http.StatusSeeOther)
+	return guest
+}
+
+func testConsole(t *testing.T, f backend) (*server, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	password := seedAdmin(t, dir)
 	st, err := openStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -181,11 +264,9 @@ func TestDashboardPermissionsAndAssignment(t *testing.T) {
 	admin, member := openBrowser(t, base), openBrowser(t, base)
 	member.request("GET", "/", nil, http.StatusSeeOther)
 	admin.login("admin", password)
-	admin.request("POST", "/users/add", url.Values{"username": {"tampered"}}, http.StatusForbidden)
+	admin.request("POST", "/invites/create", url.Values{"role": {"admin"}, "ttl": {"72h"}}, http.StatusForbidden)
 	displayName := `민 "Droid" <이름>`
-	admin.post("/users/add", url.Values{
-		"username": {"min"}, "display_name": {displayName}, "password": {memberPassword},
-	}, http.StatusSeeOther)
+	admin.addMember("min", displayName, "")
 	for i, device := range []string{"test-pixel", "other-phone"} {
 		ports := []string{"37171", "38171"}
 		admin.post("/devices/phone", url.Values{
@@ -248,11 +329,12 @@ func TestAVDCreationAndLifecycle(t *testing.T) {
 	admin.post("/avds/create", url.Values{"name": {"dev35"}, "api": {"35"}, "owner": {"admin"}}, http.StatusBadRequest)
 	key := base64.StdEncoding.EncodeToString(make([]byte, 524))
 	admin.post("/account/key", url.Values{"adb_key": {key}}, http.StatusSeeOther)
-	createForm := url.Values{"name": {"dev35"}, "api": {"35"}, "owner": {"admin"}}
+	admin.post("/avds/create", url.Values{"name": {"dev35"}, "api": {"35"}, "owner": {"admin"}, "image": {"default"}}, http.StatusBadRequest)
+	createForm := url.Values{"name": {"dev35"}, "api": {"35"}, "owner": {"admin"}, "image": {"google_apis_playstore"}}
 	admin.post("/avds/create", createForm, http.StatusSeeOther)
 	select {
 	case got := <-f.create:
-		if got != (creation{"dev35", 35, key + "\n"}) {
+		if got != (creation{"dev35", 35, "google_apis_playstore", key + "\n"}) {
 			t.Fatal("the host did not receive the assignee's registered public key or requested AVD configuration")
 		}
 	case <-time.After(5 * time.Second):
@@ -288,9 +370,7 @@ func TestAVDCreationAndLifecycle(t *testing.T) {
 
 func TestRestartPreservesCatalogAndMarksInterruptedCreation(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := AdminPassword(dir, "admin", false); err != nil {
-		t.Fatal(err)
-	}
+	seedAdmin(t, dir)
 	st, err := openStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -318,5 +398,34 @@ func TestRestartPreservesCatalogAndMarksInterruptedCreation(t *testing.T) {
 	if err != nil || c.Phones["pixel"].Owner != "admin" || c.Jobs["dev35"].Running ||
 		c.Jobs["dev35"].Error == "" || c.AVDOwners["dev35"] != "" {
 		t.Fatalf("restart lost an assignment or accepted incomplete creation: %v", err)
+	}
+}
+
+func TestReassignedAVDWarnsUntilRekeyed(t *testing.T) {
+	first := base64.StdEncoding.EncodeToString(make([]byte, 524))
+	f := &fakeHost{avds: map[string]host.AVD{
+		"play": {Name: "play", API: 35, Image: "google_apis_playstore", ADBPort: 5555, Status: "active", Key: first},
+		"apis": {Name: "apis", API: 35, Image: "google_apis", ADBPort: 5557, Status: "active", Key: first},
+	}}
+	_, base, password := testConsole(t, f)
+	admin := openBrowser(t, base)
+	admin.login("admin", password)
+	second := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 524)))
+	admin.addMember("min", "min", second)
+	for _, name := range []string{"play", "apis"} {
+		admin.post("/devices/assign", url.Values{"kind": {"avd"}, "name": {name}, "owner": {"min"}}, http.StatusSeeOther)
+	}
+	rows := map[string]deviceView{}
+	for _, d := range admin.dashboard().Devices {
+		rows[d.Name] = d
+	}
+	if !rows["play"].KeyMismatch || !rows["play"].CanRekey || rows["apis"].KeyMismatch {
+		t.Fatalf("only an enforcing image with another first-boot key needs a rekey: %+v", rows)
+	}
+	admin.post("/avds/rekey", url.Values{"name": {"play"}}, http.StatusSeeOther)
+	for _, d := range admin.dashboard().Devices {
+		if d.Name == "play" && d.KeyMismatch {
+			t.Fatal("rekeying must adopt the assignee's key")
+		}
 	}
 }

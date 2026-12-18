@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,8 +28,9 @@ import (
 
 const installTTL = 10 * time.Minute
 
+// installView holds a freshly issued install command for each laptop OS.
 type installView struct {
-	Username, Command, Expires string
+	Username, Command, PowerShell, Expires string
 }
 
 type laptopView struct {
@@ -64,10 +66,10 @@ func (s *server) installHelp() string {
 	return ""
 }
 
-func (s *server) issueInstall(w http.ResponseWriter, r *http.Request, user principal, username string) {
+// newInstall issues a one-time install command, replacing the user's previous one.
+func (s *server) newInstall(username string) (*installView, error) {
 	if help := s.installHelp(); help != "" {
-		s.finish(w, r, user, formError(help), "")
-		return
+		return nil, formError(help)
 	}
 	id, token, hash := newSecret()
 	expires := time.Now().Add(installTTL)
@@ -87,16 +89,25 @@ func (s *server) issueInstall(w http.ResponseWriter, r *http.Request, user princ
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	return &installView{
+		Username:   username,
+		Command:    fmt.Sprintf("curl -fsSL %s/install.sh | sh -s -- %s", s.PublicURL, token),
+		PowerShell: fmt.Sprintf("& ([scriptblock]::Create((irm %s/install.ps1))) '%s'", s.PublicURL, token),
+		Expires:    stamp(expires),
+	}, nil
+}
+
+func (s *server) issueInstall(w http.ResponseWriter, r *http.Request, user principal, username string) {
+	install, err := s.newInstall(username)
+	if err != nil {
 		s.finish(w, r, user, err, "")
 		return
 	}
 	s.mu.Lock()
 	if sess, ok := s.sessions[user.token]; ok {
-		sess.install = &installView{
-			Username: username,
-			Command:  fmt.Sprintf("curl -fsSL %s/install.sh | sh -s -- %s", s.PublicURL, token),
-			Expires:  expires.Format("15:04"),
-		}
+		sess.install = install
 		s.sessions[user.token] = sess
 	}
 	s.mu.Unlock()
@@ -176,12 +187,17 @@ func (s *server) assignment(ctx context.Context, username string) (link.Assignme
 	}
 	for _, avd := range avds {
 		if c.AVDOwners[avd.Name] == username && avd.ADBPort != 0 && !c.Jobs[avd.Name].Running {
-			result.Devices = append(result.Devices, link.Device{Name: avd.Name, Kind: string(profile.AVD), Host: "127.0.0.1", Port: avd.ADBPort})
+			token, err := s.host.ConsoleToken(ctx, avd.Name)
+			if err != nil {
+				s.logger.Printf("AVD %s 콘솔 토큰을 읽지 못했습니다: %v", avd.Name, err)
+			}
+			result.Devices = append(result.Devices, link.Device{Name: avd.Name, Kind: string(profile.AVD), Host: "127.0.0.1", Port: avd.ADBPort,
+				State: laptopState(avd.Status), API: avd.API, Image: avd.Image, ConsoleToken: token, Message: c.Jobs[avd.Name].Error})
 		}
 	}
 	for name, p := range c.Phones {
 		if p.Owner == username {
-			result.Devices = append(result.Devices, link.Device{Name: name, Kind: string(profile.Phone), Host: p.IP, Port: p.Port})
+			result.Devices = append(result.Devices, link.Device{Name: name, Kind: string(profile.Phone), Host: p.IP, Port: p.Port, State: "unknown"})
 		}
 	}
 	sort.Slice(result.Devices, func(i, j int) bool {
@@ -203,6 +219,24 @@ func (s *server) assignment(ctx context.Context, username string) (link.Assignme
 		result.Devices[i].Profile = name
 	}
 	return result, nil
+}
+
+// laptopState maps systemd service states to the CLI contract's states.
+func laptopState(status string) string {
+	switch status {
+	case "active":
+		return "running"
+	case "inactive":
+		return "stopped"
+	case "activating":
+		return "starting"
+	case "deactivating":
+		return "stopping"
+	case "failed", "incomplete":
+		return "error"
+	default:
+		return "unknown"
+	}
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
@@ -357,6 +391,30 @@ func (s *server) apiDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
+// apiAVDState lets a linked laptop start or stop an AVD assigned to its owner.
+func (s *server) apiAVDState(w http.ResponseWriter, r *http.Request) {
+	_, l, ok := s.laptopAuth(w, r)
+	if !ok {
+		return
+	}
+	var req link.StateRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	err := s.changeAVDState(r.Context(), l.Owner, req.Name, req.Action)
+	var issue formError
+	switch {
+	case errors.Is(err, errForbidden):
+		apiError(w, http.StatusForbidden, "할당받은 AVD만 시작하거나 중지할 수 있습니다.")
+	case errors.As(err, &issue):
+		apiError(w, http.StatusConflict, issue.Error())
+	case err != nil:
+		apiError(w, http.StatusInternalServerError, "웹 데이터를 처리하지 못했습니다.")
+	default:
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
 func (s *server) apiLeave(w http.ResponseWriter, r *http.Request) {
 	id, l, ok := s.laptopAuth(w, r)
 	if !ok {
@@ -378,10 +436,10 @@ func (s *server) apiLeave(w http.ResponseWriter, r *http.Request) {
 // are read from the release directory, or the running executable is served
 // when the platform matches the host.
 func (s *server) release(goos, goarch string) (string, error) {
-	if (goos != "darwin" && goos != "linux") || (goarch != "amd64" && goarch != "arm64") {
-		return "", errors.New("지원하지 않는 OS 또는 CPU입니다. macOS와 Linux의 amd64·arm64를 지원합니다.")
+	if (goos != "darwin" && goos != "linux" && goos != "windows") || (goarch != "amd64" && goarch != "arm64") {
+		return "", errors.New("지원하지 않는 OS 또는 CPU입니다. macOS, Linux, Windows의 amd64·arm64를 지원합니다.")
 	}
-	path := filepath.Join(s.ReleaseDir, "remote-android_"+goos+"_"+goarch)
+	path := filepath.Join(s.ReleaseDir, ReleaseName(goos, goarch))
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 		return path, nil
 	}
@@ -413,68 +471,49 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, hex.EncodeToString(hash.Sum(nil)))
 		return
 	}
+	name := "remote-android"
+	if r.URL.Query().Get("os") == "windows" {
+		name += ".exe"
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="remote-android"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeContent(w, r, "", time.Time{}, file)
+}
+
+// ReleaseName is the file name a laptop binary must have in the release directory.
+func ReleaseName(goos, goarch string) string {
+	name := "remote-android_" + goos + "_" + goarch
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return name
 }
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// installScript serves a POSIX sh installer. It contains no secrets: the
-// one-time token is passed as an argument by the copied command.
+func powerShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// installScript serves the sh or PowerShell installer. Neither contains a
+// secret: the one-time token is passed as an argument by the copied command.
 func (s *server) installScript(w http.ResponseWriter, r *http.Request) {
 	if s.PublicURL == "" {
 		http.Error(w, "웹 콘솔에 --public-url 또는 Tailscale --listen 주소가 설정되지 않았습니다.", http.StatusNotFound)
 		return
 	}
+	script := strings.ReplaceAll(installSh, "@BASE_URL@", shellQuote(s.PublicURL))
+	if strings.HasSuffix(r.URL.Path, ".ps1") {
+		script = strings.ReplaceAll(installPs1, "@BASE_URL@", powerShellQuote(s.PublicURL))
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = io.WriteString(w, strings.ReplaceAll(installSh, "@BASE_URL@", shellQuote(s.PublicURL)))
+	_, _ = io.WriteString(w, script)
 }
 
-const installSh = `#!/bin/sh
-# DroidPier 노트북 설치 스크립트: remote-android를 내려받고 웹 콘솔에 연결합니다.
-set -eu
-base_url=@BASE_URL@
-if [ "$#" -lt 1 ]; then
-	echo "사용법: curl -fsSL $base_url/install.sh | sh -s -- <설치 토큰>" >&2
-	exit 2
-fi
-token=$1
-shift
-case "$(uname -s)" in
-	Darwin) os=darwin ;;
-	Linux) os=linux ;;
-	*) echo "지원하지 않는 OS입니다: $(uname -s). macOS 또는 Linux에서 실행하세요." >&2; exit 1 ;;
-esac
-case "$(uname -m)" in
-	x86_64 | amd64) arch=amd64 ;;
-	arm64 | aarch64) arch=arm64 ;;
-	*) echo "지원하지 않는 CPU입니다: $(uname -m)" >&2; exit 1 ;;
-esac
-bin_dir=${DROIDPIER_BIN_DIR:-"$HOME/.local/bin"}
-mkdir -p "$bin_dir"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
-echo "remote-android ($os/$arch) 내려받는 중: $base_url"
-curl -fsSL -o "$tmp/remote-android" "$base_url/download/remote-android?os=$os&arch=$arch"
-expected=$(curl -fsSL "$base_url/download/remote-android.sha256?os=$os&arch=$arch")
-if command -v sha256sum >/dev/null 2>&1; then
-	actual=$(sha256sum "$tmp/remote-android" | cut -d ' ' -f 1)
-else
-	actual=$(shasum -a 256 "$tmp/remote-android" | cut -d ' ' -f 1)
-fi
-if [ "$actual" != "$expected" ]; then
-	echo "체크섬이 일치하지 않습니다. 설치를 중단합니다." >&2
-	exit 1
-fi
-chmod 755 "$tmp/remote-android"
-mv -f "$tmp/remote-android" "$bin_dir/remote-android"
-echo "설치됨: $bin_dir/remote-android"
-"$bin_dir/remote-android" join "$base_url" "$token" "$@"
-case ":$PATH:" in
-	*":$bin_dir:"*) ;;
-	*) echo "터미널에서 remote-android를 바로 쓰려면 PATH에 추가하세요: export PATH=\"$bin_dir:\$PATH\"" ;;
-esac
-`
+//go:embed install/install.sh
+var installSh string
+
+//go:embed install/install.ps1
+var installPs1 string

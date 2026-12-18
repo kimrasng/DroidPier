@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,11 +52,11 @@ func TestAuthorizedKeysOnlyPermitAssignedDevices(t *testing.T) {
 	}
 	avds := []host.AVD{{Name: "dev35", ADBPort: 5555}, {Name: "old", ADBPort: 5557}, {Name: "free", ADBPort: 5559}}
 	content := string(authorizedKeys(c, avds))
-	want := `restrict,port-forwarding,permitopen="127.0.0.1:5555",permitopen="192.0.2.4:*",permitopen="[2001:db8::4]:*",command="/bin/false" ` + key + " droidpier:min:A\n"
+	want := `restrict,port-forwarding,permitopen="127.0.0.1:5554",permitopen="127.0.0.1:5555",permitopen="192.0.2.4:*",permitopen="[2001:db8::4]:*",command="/bin/false" ` + key + " droidpier:min:A\n"
 	if !strings.Contains(content, want) {
 		t.Fatalf("missing restricted key line:\n%s", content)
 	}
-	if strings.Contains(content, other) || strings.Contains(content, idle) || strings.Contains(content, "5557") || strings.Contains(content, "5559") {
+	if strings.Contains(content, other) || strings.Contains(content, idle) || strings.Contains(content, "5556") || strings.Contains(content, "5557") || strings.Contains(content, "5559") {
 		t.Fatalf("disabled users, users without devices or unassigned AVDs must not be granted:\n%s", content)
 	}
 	c.Phones["self"] = phone{IP: "127.0.0.1", Port: 40000, Owner: "min"}
@@ -74,10 +75,7 @@ func TestAuthorizedKeysOnlyPermitAssignedDevices(t *testing.T) {
 func linkedConsole(t *testing.T, f backend) (*server, string, string, *int) {
 	t.Helper()
 	dir := t.TempDir()
-	password, err := AdminPassword(dir, "admin", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	password := seedAdmin(t, dir)
 	if err := os.MkdirAll(sshdDir(dir), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +148,7 @@ func TestInstallTokenLinksLaptopAndFollowsAssignments(t *testing.T) {
 	s, base, password, restarts := linkedConsole(t, f)
 	admin, member := openBrowser(t, base), openBrowser(t, base)
 	admin.login("admin", password)
-	admin.post("/users/add", url.Values{"username": {"min"}, "password": {memberPassword}}, http.StatusSeeOther)
+	admin.addMember("min", "min", "")
 	admin.post("/devices/assign", url.Values{"kind": {"avd"}, "name": {"dev35"}, "owner": {"min"}}, http.StatusSeeOther)
 	member.login("min", memberPassword)
 	member.post("/account/install", url.Values{}, http.StatusSeeOther)
@@ -162,6 +160,9 @@ func TestInstallTokenLinksLaptopAndFollowsAssignments(t *testing.T) {
 		t.Fatal("the install command must only be shown once")
 	}
 	token := page.Install.Command[strings.LastIndex(page.Install.Command, " ")+1:]
+	if page.Install.PowerShell != "& ([scriptblock]::Create((irm http://100.64.0.10:8080/install.ps1))) '"+token+"'" {
+		t.Fatalf("Windows install command: %s", page.Install.PowerShell)
+	}
 	if c, _ := s.store.view(); strings.Contains(string(mustJSON(t, c)), strings.SplitN(token, ".", 2)[1]) {
 		t.Fatal("the install token secret must not be stored in plain text")
 	}
@@ -177,7 +178,8 @@ func TestInstallTokenLinksLaptopAndFollowsAssignments(t *testing.T) {
 	var joined link.JoinResponse
 	apiCall(t, "POST", base+"/api/join", "", join, http.StatusOK, &joined)
 	if joined.SSH.Host != "100.64.0.10" || joined.SSH.Port != 2222 || len(joined.SSH.HostKeys) != 1 ||
-		len(joined.Devices) != 1 || joined.Devices[0].Profile != "avd-dev35" || joined.Devices[0].Port != 5555 {
+		len(joined.Devices) != 1 || joined.Devices[0].Profile != "avd-dev35" || joined.Devices[0].Port != 5555 ||
+		joined.Devices[0].ConsoleToken != "console-dev35" || joined.Devices[0].State != "running" || joined.Devices[0].API != 35 {
 		t.Fatalf("unexpected assignment: %+v", joined)
 	}
 	apiCall(t, "POST", base+"/api/join", "", join, http.StatusUnauthorized, nil)
@@ -216,7 +218,7 @@ func TestExpiredInstallTokenAndHostCheck(t *testing.T) {
 	s, base, password, _ := linkedConsole(t, &fakeHost{avds: map[string]host.AVD{}})
 	admin := openBrowser(t, base)
 	admin.login("admin", password)
-	admin.post("/users/add", url.Values{"username": {"min"}, "password": {memberPassword}}, http.StatusSeeOther)
+	admin.addMember("min", "min", "")
 	admin.post("/users/install", url.Values{"username": {"min"}}, http.StatusSeeOther)
 	page := admin.dashboard()
 	if page.Install == nil || page.Install.Username != "min" {
@@ -273,4 +275,117 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// TestInstallScriptsParse checks installer syntax with sh -n and, when
+// available, the PowerShell parser (set DROIDPIER_PWSH or put pwsh on PATH).
+func TestInstallScriptsParse(t *testing.T) {
+	s := &server{Config: Config{PublicURL: "http://100.64.0.10:8080"}}
+	render := func(path string) string {
+		rec := httptest.NewRecorder()
+		s.installScript(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	shScript, psScript := render("/install.sh"), render("/install.ps1")
+	if !strings.Contains(psScript, "$baseUrl = 'http://100.64.0.10:8080'") || strings.Contains(psScript, "@BASE_URL@") {
+		t.Fatal("PowerShell installer must embed the quoted public URL")
+	}
+	dir := t.TempDir()
+	if shell, err := exec.LookPath("sh"); err == nil {
+		path := filepath.Join(dir, "install.sh")
+		if err := os.WriteFile(path, []byte(shScript), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := exec.Command(shell, "-n", path).CombinedOutput(); err != nil {
+			t.Fatalf("install.sh syntax: %v: %s", err, output)
+		}
+	}
+	pwsh := os.Getenv("DROIDPIER_PWSH")
+	if pwsh == "" {
+		pwsh, _ = exec.LookPath("pwsh")
+	}
+	if pwsh == "" {
+		t.Log("pwsh not found; skipped the PowerShell parser check")
+		return
+	}
+	path := filepath.Join(dir, "install.ps1")
+	if err := os.WriteFile(path, []byte(psScript), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := `$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:DROIDPIER_SCRIPT, [ref]$null, [ref]$errors); if ($errors) { $errors | ForEach-Object { $_.ToString() }; exit 1 }`
+	cmd := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-Command", check)
+	cmd.Env = append(os.Environ(), "DROIDPIER_SCRIPT="+path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install.ps1 syntax: %v: %s", err, output)
+	}
+}
+
+func TestReleaseNames(t *testing.T) {
+	s := &server{Config: Config{ReleaseDir: t.TempDir()}}
+	for _, target := range [][3]string{
+		{"darwin", "arm64", "remote-android_darwin_arm64"}, {"linux", "amd64", "remote-android_linux_amd64"},
+		{"windows", "amd64", "remote-android_windows_amd64.exe"}, {"windows", "arm64", "remote-android_windows_arm64.exe"},
+	} {
+		if got := ReleaseName(target[0], target[1]); got != target[2] {
+			t.Errorf("got %s, want %s", got, target[2])
+		}
+		if err := os.WriteFile(filepath.Join(s.ReleaseDir, target[2]), []byte("bin"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if path, err := s.release(target[0], target[1]); err != nil || filepath.Base(path) != target[2] {
+			t.Errorf("%v: %s %v", target, path, err)
+		}
+	}
+	for _, bad := range [][2]string{{"freebsd", "amd64"}, {"windows", "386"}, {"../x", "amd64"}} {
+		if _, err := s.release(bad[0], bad[1]); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+func TestMembersControlOnlyAssignedAVDs(t *testing.T) {
+	f := &fakeHost{avds: map[string]host.AVD{
+		"mine":  {Name: "mine", API: 35, ADBPort: 5555, Status: "inactive"},
+		"other": {Name: "other", API: 35, ADBPort: 5557, Status: "inactive"},
+	}}
+	_, base, password, _ := linkedConsole(t, f)
+	admin := openBrowser(t, base)
+	admin.login("admin", password)
+	member := admin.addMember("min", "min", "")
+	member.csrf = member.dashboard().CSRF
+	admin.post("/devices/assign", url.Values{"kind": {"avd"}, "name": {"mine"}, "owner": {"min"}}, http.StatusSeeOther)
+	rows := map[string]deviceView{}
+	for _, d := range member.dashboard().Devices {
+		rows[d.Name] = d
+	}
+	if !rows["mine"].CanControl || rows["mine"].CanAssign {
+		t.Fatalf("assignees may start and stop but not reassign: %+v", rows["mine"])
+	}
+	member.post("/avds/state", url.Values{"name": {"mine"}, "action": {"start"}}, http.StatusSeeOther)
+	member.post("/avds/state", url.Values{"name": {"other"}, "action": {"start"}}, http.StatusForbidden)
+	if f.avds["mine"].Status != "active" || f.avds["other"].Status != "inactive" {
+		t.Fatalf("states: %+v", f.avds)
+	}
+	admin.post("/avds/state", url.Values{"name": {"other"}, "action": {"start"}}, http.StatusSeeOther)
+
+	admin.post("/users/install", url.Values{"username": {"min"}}, http.StatusSeeOther)
+	install := admin.dashboard().Install
+	token := install.Command[strings.LastIndex(install.Command, " ")+1:]
+	var joined link.JoinResponse
+	apiCall(t, "POST", base+"/api/join", "", link.JoinRequest{Token: token, SSHKey: testSSHKey(t)}, http.StatusOK, &joined)
+	apiCall(t, "POST", base+"/api/avds/state", joined.Credential, link.StateRequest{Name: "mine", Action: "stop"}, http.StatusOK, nil)
+	apiCall(t, "POST", base+"/api/avds/state", joined.Credential, link.StateRequest{Name: "other", Action: "stop"}, http.StatusForbidden, nil)
+	apiCall(t, "POST", base+"/api/avds/state", joined.Credential, link.StateRequest{Name: "mine", Action: "reboot"}, http.StatusConflict, nil)
+	apiCall(t, "POST", base+"/api/avds/state", "bad.credential", link.StateRequest{Name: "mine", Action: "stop"}, http.StatusUnauthorized, nil)
+	if f.avds["mine"].Status != "inactive" || f.avds["other"].Status != "active" {
+		t.Fatalf("API states: %+v", f.avds)
+	}
+	var current link.Assignment
+	apiCall(t, "GET", base+"/api/devices", joined.Credential, nil, http.StatusOK, &current)
+	if len(current.Devices) != 1 || current.Devices[0].State != "stopped" || current.Devices[0].ConsoleToken != "console-mine" {
+		t.Fatalf("assignment: %+v", current.Devices)
+	}
 }

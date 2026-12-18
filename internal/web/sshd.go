@@ -71,7 +71,9 @@ func grantedDevices(c catalog, avds []host.AVD) map[string][]string {
 	for _, avd := range avds {
 		owner := c.AVDOwners[avd.Name]
 		if owner != "" && avd.ADBPort != 0 && !c.Jobs[avd.Name].Running {
-			result[owner] = append(result[owner], net.JoinHostPort("127.0.0.1", strconv.Itoa(avd.ADBPort)))
+			// The console port (adb port - 1) lets the laptop present the AVD as an emulator.
+			result[owner] = append(result[owner], net.JoinHostPort("127.0.0.1", strconv.Itoa(avd.ADBPort)),
+				net.JoinHostPort("127.0.0.1", strconv.Itoa(avd.ADBPort-1)))
 		}
 	}
 	for _, p := range c.Phones {

@@ -38,6 +38,20 @@ type Device struct {
 	Kind    string `json:"kind"`
 	Host    string `json:"host"`
 	Port    int    `json:"port"`
+	// State is running, stopped, starting, stopping, error or unknown.
+	State   string `json:"state,omitempty"`
+	API     int    `json:"api,omitempty"`
+	Image   string `json:"image,omitempty"`
+	Message string `json:"message,omitempty"`
+	// ConsoleToken authenticates to the AVD's emulator console (port Port-1);
+	// it is only sent to laptops of the assigned user.
+	ConsoleToken string `json:"console_token,omitempty"`
+}
+
+// StateRequest starts or stops an assigned AVD.
+type StateRequest struct {
+	Name   string `json:"name"`
+	Action string `json:"action"`
 }
 
 type Error struct {

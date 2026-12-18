@@ -15,20 +15,23 @@ import (
 )
 
 type accountView struct {
-	Username, DisplayName   string
-	Admin, Disabled, HasKey bool
+	Username, DisplayName, Email string
+	Admin, Disabled, HasKey      bool
 }
 
 func viewAccount(a account) accountView {
-	return accountView{a.Username, a.DisplayName, a.Admin, a.Disabled, a.ADBKey != ""}
+	return accountView{a.Username, a.DisplayName, a.Email, a.Admin, a.Disabled, a.ADBKey != ""}
 }
 
 type deviceView struct {
 	Name, Kind, IP, Owner string
+	Image                 string
 	API, Port             int
 	Status, Detail        string
 	Commands              []string
 	CanAssign, CanControl bool
+	// KeyMismatch means the guest trusts a different key than the assignee's.
+	KeyMismatch, CanRekey bool
 }
 
 type pageView struct {
@@ -41,6 +44,10 @@ type pageView struct {
 	InstallHelp                    string
 	Laptops                        []laptopView
 	Forwarding                     bool
+	Link                           *linkView
+	Invites                        []inviteView
+	MailHelp                       string
+	Mail                           bool
 }
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +62,7 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	if sess, ok := s.sessions[user.token]; ok {
-		sess.notice, sess.install = "", nil
+		sess.notice, sess.install, sess.link = "", nil, nil
 		s.sessions[user.token] = sess
 	}
 	s.mu.Unlock()
@@ -77,7 +84,11 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, user principa
 		return
 	}
 	page := pageView{Viewer: viewAccount(a), CSRF: user.csrf, Notice: notice, Error: issue,
-		Install: user.install, InstallHelp: s.installHelp(), Laptops: laptopViews(c, a), Forwarding: s.sshdConfigured()}
+		Install: user.install, InstallHelp: s.installHelp(), Laptops: laptopViews(c, a), Forwarding: s.sshdConfigured(),
+		Mail: s.mail != nil, MailHelp: s.mailHelp()}
+	if a.Admin {
+		page.Link, page.Invites = user.link, inviteViews(c, time.Now())
+	}
 	if a.Admin {
 		for _, member := range c.Users {
 			page.Users = append(page.Users, viewAccount(member))
@@ -107,13 +118,17 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, user principa
 			continue
 		}
 		registered := avd.ADBPort != 0
-		row := deviceView{Name: avd.Name, Kind: "avd", API: avd.API, Port: avd.ADBPort, Owner: owner,
-			Status: avdStatus(avd.Status), CanAssign: a.Admin && registered, CanControl: a.Admin && registered}
+		row := deviceView{Name: avd.Name, Kind: "avd", API: avd.API, Image: avd.Image, Port: avd.ADBPort, Owner: owner,
+			Status: avdStatus(avd.Status), CanAssign: a.Admin && registered, CanControl: registered && (a.Admin || owner == a.Username)}
 		if a.Admin {
 			row.Detail = c.Jobs[avd.Name].Error
 		}
 		if registered {
 			row.Commands = s.commands(row)
+		}
+		if ownerKey, err := host.PublicKeyToken([]byte(c.Users[owner].ADBKey)); err == nil && registered {
+			row.KeyMismatch = host.EnforcesADBAuth(avd.Image) && ownerKey != avd.Key
+			row.CanRekey = a.Admin && row.KeyMismatch
 		}
 		page.Devices = append(page.Devices, row)
 	}
@@ -124,7 +139,7 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request, user principa
 		if seen[name] || (!a.Admin && (!task.Running || task.Owner != a.Username)) {
 			continue
 		}
-		row := deviceView{Name: name, Kind: "avd", API: task.API, Owner: task.Owner, Status: "생성 중"}
+		row := deviceView{Name: name, Kind: "avd", API: task.API, Image: task.Image, Owner: task.Owner, Status: "생성 중"}
 		if !task.Running {
 			row.Status, row.Detail = "생성 실패", task.Error
 		}
@@ -278,10 +293,13 @@ func (s *server) assignDevice(w http.ResponseWriter, r *http.Request, user princ
 }
 
 func (s *server) createAVD(w http.ResponseWriter, r *http.Request, user principal) {
-	name, owner := r.PostForm.Get("name"), r.PostForm.Get("owner")
+	name, owner, image := r.PostForm.Get("name"), r.PostForm.Get("owner"), r.PostForm.Get("image")
+	if image == "" {
+		image = host.DefaultImage
+	}
 	api, err := strconv.Atoi(r.PostForm.Get("api"))
-	if err != nil || api < 21 || api > 100 || profile.ValidateName(name) != nil {
-		s.finish(w, r, user, formError("AVD 이름과 Android API 레벨을 확인하세요 (21~100)."), "")
+	if err != nil || api < 21 || api > 100 || profile.ValidateName(name) != nil || !host.ValidImage(image) {
+		s.finish(w, r, user, formError("AVD 이름, Android API 레벨(21~100)과 시스템 이미지를 확인하세요."), "")
 		return
 	}
 	if !s.hostOps.TryLock() {
@@ -304,7 +322,7 @@ func (s *server) createAVD(w http.ResponseWriter, r *http.Request, user principa
 		}
 	}
 	var key string
-	task := job{Owner: owner, API: api, Running: true}
+	task := job{Owner: owner, API: api, Image: image, Running: true}
 	err = s.store.edit(func(c *catalog) error {
 		if s.ctx.Err() != nil {
 			return formError("웹 서버가 종료 중입니다.")
@@ -329,7 +347,7 @@ func (s *server) createAVD(w http.ResponseWriter, r *http.Request, user principa
 		defer s.hostOps.Unlock()
 		ctx, cancel := context.WithTimeout(s.ctx, 45*time.Minute)
 		defer cancel()
-		_, createErr := s.host.Create(ctx, name, task.API, []byte(key))
+		_, createErr := s.host.Create(ctx, name, task.API, task.Image, []byte(key))
 		err := s.store.edit(func(c *catalog) error {
 			if createErr != nil {
 				task.Running, task.Error = false, hostMessage(createErr)
@@ -350,22 +368,67 @@ func (s *server) createAVD(w http.ResponseWriter, r *http.Request, user principa
 	s.finish(w, r, user, nil, "AVD 생성을 시작했습니다. 작업 상태는 기기 목록에서 확인하세요.")
 }
 
-func (s *server) setAVDState(w http.ResponseWriter, r *http.Request, user principal) {
-	action := r.PostForm.Get("action")
-	if action != "start" && action != "stop" {
-		s.finish(w, r, user, formError("AVD 작업을 확인하세요."), "")
+// rekeyAVD wipes an AVD so that it trusts its assignee's current ADB key; the
+// guest stores its single trusted key only on first boot.
+func (s *server) rekeyAVD(w http.ResponseWriter, r *http.Request, user principal) {
+	name := r.PostForm.Get("name")
+	c, err := s.store.view()
+	if err != nil {
+		s.databaseError(w, err)
+		return
+	}
+	owner, ok := c.Users[c.AVDOwners[name]]
+	if !ok || owner.Disabled || owner.ADBKey == "" {
+		s.finish(w, r, user, formError("ADB 공개 키가 등록된 활성 사용자에게 할당된 AVD만 키를 교체할 수 있습니다."), "")
 		return
 	}
 	if !s.hostOps.TryLock() {
 		s.finish(w, r, user, formError("다른 AVD 작업이 진행 중입니다."), "")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	err := s.host.SetRunning(ctx, r.PostForm.Get("name"), action == "start")
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+	err = s.host.Rekey(ctx, name, []byte(owner.ADBKey))
 	cancel()
 	s.hostOps.Unlock()
 	if err != nil {
 		err = formError(hostMessage(err))
+	}
+	s.finish(w, r, user, err, "AVD 데이터를 초기화하고 "+owner.Username+"의 ADB 키로 교체했습니다.")
+}
+
+// changeAVDState starts or stops an AVD for an administrator or the AVD's
+// assignee; members may only control AVDs assigned to them.
+func (s *server) changeAVDState(ctx context.Context, username, name, action string) error {
+	if action != "start" && action != "stop" {
+		return formError("AVD 작업을 확인하세요.")
+	}
+	c, err := s.store.view()
+	if err != nil {
+		return err
+	}
+	a, ok := c.Users[username]
+	if !ok || a.Disabled || (!a.Admin && c.AVDOwners[name] != username) {
+		return errForbidden
+	}
+	if !s.hostOps.TryLock() {
+		return formError("다른 AVD 작업이 진행 중입니다.")
+	}
+	defer s.hostOps.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err := s.host.SetRunning(ctx, name, action == "start"); err != nil {
+		return formError(hostMessage(err))
+	}
+	return nil
+}
+
+var errForbidden = errors.New("forbidden")
+
+func (s *server) setAVDState(w http.ResponseWriter, r *http.Request, user principal) {
+	err := s.changeAVDState(r.Context(), user.Username, r.PostForm.Get("name"), r.PostForm.Get("action"))
+	if errors.Is(err, errForbidden) {
+		http.Error(w, "할당받은 AVD만 시작하거나 중지할 수 있습니다.", http.StatusForbidden)
+		return
 	}
 	s.finish(w, r, user, err, "AVD 서비스 상태를 변경했습니다.")
 }

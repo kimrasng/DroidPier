@@ -6,10 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"droidpier/internal/host"
-	"droidpier/internal/profile"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -17,10 +15,14 @@ type formError string
 
 func (e formError) Error() string { return string(e) }
 
-type loginView struct{ Error string }
+type loginView struct{ Error, Notice string }
 
-func (s *server) loginPage(w http.ResponseWriter, _ *http.Request) {
-	s.render(w, http.StatusOK, "login", loginView{})
+func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
+	view := loginView{}
+	if r.URL.Query().Get("reset") == "done" {
+		view.Notice = "비밀번호를 변경했습니다. 새 비밀번호로 로그인하세요."
+	}
+	s.render(w, http.StatusOK, "login", view)
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +31,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.allowLogin(time.Now()) {
 		w.Header().Set("Retry-After", "60")
-		s.render(w, http.StatusTooManyRequests, "login", loginView{"잠시 후 다시 로그인하세요."})
+		s.render(w, http.StatusTooManyRequests, "login", loginView{Error: "잠시 후 다시 로그인하세요."})
 		return
 	}
 	c, err := s.store.view()
@@ -44,12 +46,21 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	password := r.PostForm.Get("password")
 	if len(password) > 72 || bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || !exists || a.Disabled {
-		s.render(w, http.StatusUnauthorized, "login", loginView{"사용자 이름 또는 비밀번호를 확인하세요."})
+		s.render(w, http.StatusUnauthorized, "login", loginView{Error: "사용자 이름 또는 비밀번호를 확인하세요."})
 		return
 	}
+	s.startSession(w, r, a, nil)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// startSession signs the account in, replacing the request's previous session.
+func (s *server) startSession(w http.ResponseWriter, r *http.Request, a account, prepare func(*session)) {
 	now := time.Now()
 	token := rand.Text()
 	sess := session{username: a.Username, revision: a.Revision, csrf: rand.Text(), expires: now.Add(12 * time.Hour)}
+	if prepare != nil {
+		prepare(&sess)
+	}
 	old, _ := r.Cookie(sessionCookie)
 	s.mu.Lock()
 	if old != nil {
@@ -71,24 +82,28 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessions[token] = sess
 	s.mu.Unlock()
 	setSessionCookie(w, token, sess.expires, 0)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *server) allowLogin(now time.Time) bool {
-	// The listener is reached via the local machine or an SSH tunnel, so
-	// client IPs do not distinguish users here.
+	// The listener is reached via the local machine, an SSH tunnel or the
+	// tailnet, so client IPs do not reliably distinguish users here.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return allowRate(&s.logins, 20, now)
+}
+
+// allowRate records an attempt unless limit attempts happened in the last minute.
+func allowRate(attempts *[]time.Time, limit int, now time.Time) bool {
 	cutoff := now.Add(-time.Minute)
 	first := 0
-	for first < len(s.logins) && !s.logins[first].After(cutoff) {
+	for first < len(*attempts) && !(*attempts)[first].After(cutoff) {
 		first++
 	}
-	s.logins = s.logins[first:]
-	if len(s.logins) >= 20 {
+	*attempts = (*attempts)[first:]
+	if len(*attempts) >= limit {
 		return false
 	}
-	s.logins = append(s.logins, now)
+	*attempts = append(*attempts, now)
 	return true
 }
 
@@ -107,42 +122,6 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request, user principal) 
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func (s *server) addUser(w http.ResponseWriter, r *http.Request, principal principal) {
-	username := r.PostForm.Get("username")
-	name := strings.TrimSpace(r.PostForm.Get("display_name"))
-	if err := profile.ValidateName(username); err != nil {
-		s.finish(w, r, principal, formError("사용자 이름은 소문자, 숫자, 하이픈으로 1~32자여야 합니다."), "")
-		return
-	}
-	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 {
-		s.finish(w, r, principal, formError("표시 이름은 80자 이하여야 합니다."), "")
-		return
-	}
-	if name == "" {
-		name = username
-	}
-	key, err := normalizeKey(r.PostForm.Get("adb_key"))
-	if err != nil {
-		s.finish(w, r, principal, err, "")
-		return
-	}
-	hash, err := passwordHash(r.PostForm.Get("password"))
-	if err != nil {
-		s.finish(w, r, principal, formError(err.Error()), "")
-		return
-	}
-	err = s.store.edit(func(c *catalog) error {
-		if _, exists := c.Users[username]; exists {
-			return formError("이미 사용 중인 사용자 이름입니다.")
-		}
-		c.Users[username] = account{
-			Username: username, DisplayName: name, Password: hash, Revision: 1, ADBKey: key,
-		}
-		return nil
-	})
-	s.finish(w, r, principal, err, "사용자를 등록했습니다.")
-}
-
 func (s *server) setUserState(w http.ResponseWriter, r *http.Request, user principal) {
 	action := r.PostForm.Get("action")
 	if action != "enable" && action != "disable" {
@@ -156,17 +135,17 @@ func (s *server) setUserState(w http.ResponseWriter, r *http.Request, user princ
 	s.finish(w, r, user, err, "사용자 상태를 변경했습니다.")
 }
 
-func (s *server) resetPassword(w http.ResponseWriter, r *http.Request, user principal) {
-	hash, err := passwordHash(r.PostForm.Get("password"))
-	if err != nil {
-		s.finish(w, r, user, formError(err.Error()), "")
-		return
+func (s *server) changeEmail(w http.ResponseWriter, r *http.Request, user principal) {
+	email := strings.TrimSpace(r.PostForm.Get("email"))
+	if email != "" {
+		var ok bool
+		if email, ok = validEmail(email); !ok {
+			s.finish(w, r, user, formError("이메일 주소를 확인하세요."), "")
+			return
+		}
 	}
-	err = s.updateMember(r.PostForm.Get("username"), func(a *account) {
-		a.Password = hash
-		a.Revision++
-	})
-	s.finish(w, r, user, err, "사용자의 비밀번호를 변경했습니다.")
+	err := s.updateSelf(user, func(a *account) { a.Email = email })
+	s.finish(w, r, user, err, "이메일 주소를 저장했습니다.")
 }
 
 func (s *server) updateUserKey(w http.ResponseWriter, r *http.Request, user principal) {
